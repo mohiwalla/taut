@@ -1,0 +1,15 @@
+FROM rust:1.85-bookworm AS builder
+WORKDIR /app
+COPY Cargo.toml ./
+COPY crates ./crates
+COPY apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.toml
+RUN mkdir -p apps/desktop/src-tauri/src && echo "fn main() {}" > apps/desktop/src-tauri/src/main.rs
+RUN cargo build --release -p taut-server
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/target/release/taut-server /usr/local/bin/taut-server
+RUN mkdir -p /var/lib/taut/uploads
+ENV TAUT_BIND=0.0.0.0:3030
+EXPOSE 3030
+ENTRYPOINT ["/usr/local/bin/taut-server"]

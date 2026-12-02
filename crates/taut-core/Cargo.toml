@@ -1,0 +1,23 @@
+[package]
+name = "taut-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+taut-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

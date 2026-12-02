@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-taut}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-taut_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-taut}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - taut_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-taut} -d ${POSTGRES_DB:-taut}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  taut-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TAUT_BIND: "0.0.0.0:3030"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-taut}:${POSTGRES_PASSWORD:-taut_dev_password}@postgres:5432/${POSTGRES_DB:-taut}"
+      TAUT_UPLOAD_DIR: "/var/lib/taut/uploads"
+      TAUT_PUBLIC_URL: "${TAUT_PUBLIC_URL:-http://localhost:3030}"
+      # Out-of-the-box Google & Microsoft OIDC (optional — leave blank for email/password + magic link only)
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      MICROSOFT_CLIENT_ID: "${MICROSOFT_CLIENT_ID:-}"
+      MICROSOFT_CLIENT_SECRET: "${MICROSOFT_CLIENT_SECRET:-}"
+      MICROSOFT_TENANT_ID: "${MICROSOFT_TENANT_ID:-common}"
+      # Optional WorkOS AuthKit / generic OIDC
+      WORKOS_CLIENT_ID: "${WORKOS_CLIENT_ID:-}"
+      WORKOS_API_KEY: "${WORKOS_API_KEY:-}"
+      RUST_LOG: "${RUST_LOG:-taut_server=info,tower_http=info}"
+    ports:
+      - "${TAUT_PORT:-3030}:3030"
+    volumes:
+      - taut_uploads:/var/lib/taut/uploads
+
+  # Optional v2 Huddles media server: docker compose --profile livekit up
+  livekit:
+    image: livekit/livekit-server:latest
+    profiles: ["livekit"]
+    restart: unless-stopped
+    command: --dev --bind 0.0.0.0
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+
+volumes:
+  taut_pgdata:
+  taut_uploads:

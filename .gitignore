@@ -1,0 +1,32 @@
+# Target & Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Node / pnpm / Frontend
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+.pnpm-store/
+
+# Tauri
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Local data / env
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+data/
+uploads/
+
+# OS & Editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
