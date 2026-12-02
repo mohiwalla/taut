@@ -322,7 +322,7 @@ export function MessageBlocks({
                   </Button>
                 </div>
                 {block.preview_text && (
-                  <p className="taut-muted-text">{block.preview_text}</p>
+                  <p className="taut-block-card-body">{block.preview_text}</p>
                 )}
               </div>
             );
@@ -353,7 +353,7 @@ export function MessageBlocks({
                     </Button>
                   )}
                 </div>
-                <p className="taut-muted-text">
+                <p className="taut-block-card-body">
                   {names ? `Participants: ${names}` : "Ready to talk"}
                 </p>
               </div>

@@ -21,6 +21,8 @@ export interface MessageFeedProps {
   editingMessageId: MessageId | null;
   emptyTitle?: string;
   emptySubtitle?: string;
+  feedRef?: React.RefObject<HTMLDivElement | null>;
+  onFocusComposer?: () => void;
   onStartEdit: (messageId: MessageId) => void;
   onCancelEdit: () => void;
   onSaveEdit: (
@@ -43,9 +45,9 @@ export interface MessageFeedProps {
 }
 
 /**
- * Virtualized message feed powered by `@ui-sdk/core`'s `createVirtualizer` and
- * `createStickToBottom`. Falls back seamlessly to direct flow rendering when
- * the container has 0px height (e.g. jsdom tests or unmeasured first paint).
+ * Virtualized message feed with `@ui-sdk/core` `createVirtualizer`,
+ * `createStickToBottom`, roving message focus (`ArrowUp`/`ArrowDown`/`Home`/`End`),
+ * and focus recovery after deleting a message.
  */
 export function MessageFeed({
   messages,
@@ -56,6 +58,8 @@ export function MessageFeed({
   editingMessageId,
   emptyTitle = "No messages yet",
   emptySubtitle = "Start the conversation or mention @codex / @t3code to run a local agent.",
+  feedRef,
+  onFocusComposer,
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
@@ -66,9 +70,21 @@ export function MessageFeed({
   onOpenCanvas,
   onJoinHuddle,
 }: MessageFeedProps) {
-  const scrollerRef = React.useRef<HTMLDivElement | null>(null);
+  const internalRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollerRef = feedRef ?? internalRef;
   const messagesRef = React.useRef(messages);
   messagesRef.current = messages;
+
+  const rowRefs = React.useRef<Map<MessageId, HTMLElement>>(new Map());
+  const [focusedIndex, setFocusedIndex] = React.useState(0);
+
+  React.useEffect(() => {
+    if (messages.length === 0) {
+      setFocusedIndex(0);
+    } else if (focusedIndex >= messages.length) {
+      setFocusedIndex(messages.length - 1);
+    }
+  }, [messages.length, focusedIndex]);
 
   const editingIndex = React.useMemo(
     () =>
@@ -90,7 +106,8 @@ export function MessageFeed({
         estimate: () => 88,
         key: (index) => messagesRef.current[index]?.id ?? String(index),
         overscan: 6,
-        keep: () => (editingIndexRef.current >= 0 ? [editingIndexRef.current] : []),
+        keep: () =>
+          editingIndexRef.current >= 0 ? [editingIndexRef.current] : [],
       }),
     [],
   );
@@ -125,7 +142,7 @@ export function MessageFeed({
       disconnectStick();
       disconnectVirt();
     };
-  }, [virtualizer, stick]);
+  }, [virtualizer, stick, scrollerRef]);
 
   React.useEffect(() => {
     virtualizer.refresh();
@@ -138,16 +155,44 @@ export function MessageFeed({
     ) {
       stick.scrollToBottom({ behavior: "auto" });
     }
-  }, [messages, virtualizer, stick, viewportHeight]);
+  }, [messages, virtualizer, stick, viewportHeight, scrollerRef]);
+
+  const focusRowAt = React.useCallback((idx: number) => {
+    const list = messagesRef.current;
+    const clamped = Math.max(0, Math.min(list.length - 1, idx));
+    setFocusedIndex(clamped);
+    const targetMsg = list[clamped];
+    if (targetMsg) {
+      requestAnimationFrame(() => {
+        rowRefs.current.get(targetMsg.id)?.focus();
+      });
+    }
+  }, []);
+
+  const handleDeleteWithFocusRecovery = React.useCallback(
+    async (messageId: MessageId) => {
+      const list = messagesRef.current;
+      const idx = list.findIndex((m) => m.id === messageId);
+      const nextTarget =
+        list[idx + 1]?.id ?? list[idx - 1]?.id ?? null;
+      await onDelete(messageId);
+      requestAnimationFrame(() => {
+        if (nextTarget && rowRefs.current.get(nextTarget)) {
+          rowRefs.current.get(nextTarget)?.focus();
+        } else {
+          onFocusComposer?.();
+        }
+      });
+    },
+    [onDelete, onFocusComposer],
+  );
 
   const virtualItems = virtualizer.items();
-  // Virtualize large channels (> 40 msgs) cleanly while letting short feeds flow
-  // with zero estimated-row-height clipping.
   const useVirtualized =
     messages.length > 40 && viewportHeight > 0 && virtualItems.length > 0;
   const stickState = stick.get();
 
-  const renderMessage = (message: Message) => (
+  const renderMessage = (message: Message, index: number) => (
     <MessageItem
       key={message.id}
       message={message}
@@ -155,10 +200,39 @@ export function MessageFeed({
       currentPrincipalId={currentPrincipalId}
       principalsById={principalsById}
       isEditing={editingMessageId === message.id}
+      tabIndex={index === focusedIndex ? 0 : -1}
+      rowRef={(el) => {
+        if (el) {
+          rowRefs.current.set(message.id, el);
+        } else {
+          rowRefs.current.delete(message.id);
+        }
+      }}
+      onRowFocus={() => setFocusedIndex(index)}
+      onRowKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (index < messages.length - 1) {
+            focusRowAt(index + 1);
+          } else {
+            onFocusComposer?.();
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          focusRowAt(index - 1);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          focusRowAt(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          focusRowAt(messages.length - 1);
+        }
+      }}
       onStartEdit={onStartEdit}
       onCancelEdit={onCancelEdit}
       onSaveEdit={onSaveEdit}
-      onDelete={onDelete}
+      onDelete={handleDeleteWithFocusRecovery}
       onToggleReaction={onToggleReaction}
       onOpenThread={onOpenThread}
       onDecideApproval={onDecideApproval}
@@ -204,7 +278,7 @@ export function MessageFeed({
                     virtualizer.measure(vItem.index, el);
                   }}
                 >
-                  {renderMessage(msg)}
+                  {renderMessage(msg, vItem.index)}
                 </div>
               );
             })}
@@ -214,7 +288,7 @@ export function MessageFeed({
             <div className="taut-date-divider">
               <span className="taut-date-pill">Today</span>
             </div>
-            {messages.map((msg) => renderMessage(msg))}
+            {messages.map((msg, i) => renderMessage(msg, i))}
           </div>
         )}
       </div>

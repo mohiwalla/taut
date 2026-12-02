@@ -4,6 +4,7 @@ import type {
   ChannelId,
   Principal,
   Workspace,
+  WorkspaceId,
 } from "@taut/transport";
 import {
   Tree,
@@ -19,6 +20,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   FileTextIcon,
+  FolderInputIcon,
   HashIcon,
   HeadphonesIcon,
   ListFilterIcon,
@@ -32,6 +34,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { type ChannelTreeNode, toTreeItemData } from "../utils/channels";
+import { WorkspaceSwitcherPopover } from "./WorkspaceSwitcherPopover";
 
 export type SidebarNavSection =
   | "channel"
@@ -46,7 +49,10 @@ export type SidebarNavSection =
 
 export interface SidebarProps {
   workspace: Workspace | null;
+  workspaces: Workspace[];
+  activeWorkspaceId: WorkspaceId | null;
   width: number;
+  sidebarRef?: React.RefObject<HTMLElement | null>;
   channelTree: ChannelTreeNode[];
   dmChannels: Channel[];
   principals: Principal[];
@@ -55,12 +61,15 @@ export interface SidebarProps {
   activeNav: SidebarNavSection;
   expandedChannelIds: string[];
   onExpandedChange: (ids: string[]) => void;
+  onSelectWorkspace: (workspaceId: WorkspaceId) => void;
+  onOpenConnectServer: () => void;
   onSelectChannel: (channelId: ChannelId) => void;
   onSelectNav: (nav: SidebarNavSection) => void;
   onOpenQuickSwitcher: () => void;
   onOpenSearch: () => void;
   onToggleCustomizer: () => void;
   onOpenCreateChannel: (parentId: ChannelId | null) => void;
+  onOpenMoveChannel: (channel: Channel) => void;
   onOpenDeleteChannel: (channel: Channel) => void;
   onSelectAgentPrincipal: (principal: Principal) => void;
 }
@@ -91,10 +100,12 @@ function initials(name: string): string {
 function ChannelTreeBranch({
   nodes,
   onOpenCreateChannel,
+  onOpenMoveChannel,
   onOpenDeleteChannel,
 }: {
   nodes: ChannelTreeNode[];
   onOpenCreateChannel: (parentId: ChannelId | null) => void;
+  onOpenMoveChannel: (channel: Channel) => void;
   onOpenDeleteChannel: (channel: Channel) => void;
 }) {
   return (
@@ -156,6 +167,7 @@ function ChannelTreeBranch({
               <div className="taut-tree-row-actions">
                 <button
                   type="button"
+                  tabIndex={-1}
                   className="taut-tree-action-btn"
                   title={`Create subchannel under #${channel.name}`}
                   aria-label={`Create subchannel under ${channel.name}`}
@@ -168,6 +180,20 @@ function ChannelTreeBranch({
                 </button>
                 <button
                   type="button"
+                  tabIndex={-1}
+                  className="taut-tree-action-btn"
+                  title={`Move #${channel.name}`}
+                  aria-label={`Move channel ${channel.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenMoveChannel(channel);
+                  }}
+                >
+                  <FolderInputIcon size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
                   className="taut-tree-action-btn taut-tree-action-danger"
                   title={`Delete #${channel.name}`}
                   aria-label={`Delete channel ${channel.name}`}
@@ -186,6 +212,7 @@ function ChannelTreeBranch({
                 <ChannelTreeBranch
                   nodes={children}
                   onOpenCreateChannel={onOpenCreateChannel}
+                  onOpenMoveChannel={onOpenMoveChannel}
                   onOpenDeleteChannel={onOpenDeleteChannel}
                 />
               </TreeGroup>
@@ -199,7 +226,10 @@ function ChannelTreeBranch({
 
 export function Sidebar({
   workspace,
+  workspaces,
+  activeWorkspaceId,
   width,
+  sidebarRef,
   channelTree,
   dmChannels,
   principals,
@@ -208,11 +238,14 @@ export function Sidebar({
   activeNav,
   expandedChannelIds,
   onExpandedChange,
+  onSelectWorkspace,
+  onOpenConnectServer,
   onSelectChannel,
   onSelectNav,
   onOpenQuickSwitcher,
   onToggleCustomizer,
   onOpenCreateChannel,
+  onOpenMoveChannel,
   onOpenDeleteChannel,
   onSelectAgentPrincipal,
 }: SidebarProps) {
@@ -231,16 +264,47 @@ export function Sidebar({
     [agentConfigs],
   );
 
+  // Deduplicate agent DM channels that already appear in the Local agents section
+  const humanDmChannels = React.useMemo(
+    () =>
+      dmChannels.filter(
+        (dm) =>
+          !agentPrincipals.some(
+            (a) =>
+              dm.slug.toLowerCase().includes(a.handle.toLowerCase()) ||
+              dm.name.toLowerCase().includes(a.display_name.toLowerCase()),
+          ),
+      ),
+    [dmChannels, agentPrincipals],
+  );
+
+  // Roving tabindex for Workspace Views nav
+  const navRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const [focusedNavIdx, setFocusedNavIdx] = React.useState(0);
+
+  // Roving tabindex for Direct Messages + Local Agents
+  const dmRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const [focusedDmIdx, setFocusedDmIdx] = React.useState(0);
+  const totalDmRows = humanDmChannels.length + agentPrincipals.length;
+
   return (
     <aside
+      ref={sidebarRef}
       className="taut-sidebar"
       style={{ width: `${width}px`, minWidth: `${width}px` }}
       aria-label="Workspace navigation"
     >
       <div className="taut-sidebar-header">
-        <div
-          className="taut-ws-identity"
-          title={workspace?.server_url ?? "local-first"}
+        <WorkspaceSwitcherPopover
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspace={onSelectWorkspace}
+          onOpenConnectServer={onOpenConnectServer}
+          triggerClassName="taut-ws-switcher-btn"
+          triggerAriaLabel={`Workspace menu: ${workspace?.name ?? "Taut"}`}
+          triggerTitle={workspace?.server_url ?? "local-first"}
+          side="bottom"
+          align="start"
         >
           <h1 className="taut-ws-name">{workspace?.name ?? "Taut"}</h1>
           <ChevronDownIcon
@@ -248,7 +312,8 @@ export function Sidebar({
             className="taut-ws-chevron"
             aria-hidden="true"
           />
-        </div>
+        </WorkspaceSwitcherPopover>
+
         <div className="taut-sidebar-header-actions">
           <button
             type="button"
@@ -289,16 +354,36 @@ export function Sidebar({
           role="navigation"
           aria-label="Workspace views"
         >
-          {SLACK_NAV_ITEMS.map((item) => {
+          {SLACK_NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;
             const active = activeNav === item.id;
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  navRefs.current[idx] = el;
+                }}
                 type="button"
+                tabIndex={idx === focusedNavIdx ? 0 : -1}
                 className={`taut-nav-item${active ? " taut-nav-item-active" : ""}`}
                 aria-current={active ? "page" : undefined}
+                onFocus={() => setFocusedNavIdx(idx)}
                 onClick={() => onSelectNav(item.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const next = (idx + 1) % SLACK_NAV_ITEMS.length;
+                    setFocusedNavIdx(next);
+                    navRefs.current[next]?.focus();
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const prev =
+                      (idx - 1 + SLACK_NAV_ITEMS.length) %
+                      SLACK_NAV_ITEMS.length;
+                    setFocusedNavIdx(prev);
+                    navRefs.current[prev]?.focus();
+                  }
+                }}
               >
                 <Icon size={15} aria-hidden={true} />
                 <span>{item.label}</span>
@@ -342,6 +427,7 @@ export function Sidebar({
             <ChannelTreeBranch
               nodes={channelTree}
               onOpenCreateChannel={onOpenCreateChannel}
+              onOpenMoveChannel={onOpenMoveChannel}
               onOpenDeleteChannel={onOpenDeleteChannel}
             />
           </Tree>
@@ -356,59 +442,106 @@ export function Sidebar({
           </div>
 
           <div className="taut-dm-list">
-            {dmChannels.map((dm) => {
+            {humanDmChannels.map((dm, idx) => {
               const active =
                 activeNav === "channel" && activeChannelId === dm.id;
-              const isAgentDm =
-                dm.slug.includes("codex") ||
-                dm.name.toLowerCase().includes("agent");
               return (
                 <button
                   key={dm.id}
+                  ref={(el) => {
+                    dmRefs.current[idx] = el;
+                  }}
                   type="button"
+                  tabIndex={idx === focusedDmIdx ? 0 : -1}
                   className={`taut-dm-item${active ? " taut-dm-item-active" : ""}`}
                   aria-current={active ? "page" : undefined}
+                  onFocus={() => setFocusedDmIdx(idx)}
                   onClick={() => onSelectChannel(dm.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown" && totalDmRows > 0) {
+                      e.preventDefault();
+                      const next = (idx + 1) % totalDmRows;
+                      setFocusedDmIdx(next);
+                      dmRefs.current[next]?.focus();
+                    } else if (e.key === "ArrowUp" && totalDmRows > 0) {
+                      e.preventDefault();
+                      const prev = (idx - 1 + totalDmRows) % totalDmRows;
+                      setFocusedDmIdx(prev);
+                      dmRefs.current[prev]?.focus();
+                    }
+                  }}
                 >
-                  <span
-                    className={`taut-dm-avatar${isAgentDm ? " taut-dm-avatar-agent" : ""}`}
-                    aria-hidden="true"
-                  >
-                    {isAgentDm ? <BotIcon size={12} /> : initials(dm.name)}
+                  <span className="taut-dm-avatar" aria-hidden="true">
+                    {initials(dm.name)}
                     <span className="taut-dm-avatar-dot" />
                   </span>
                   <span className="taut-dm-name">{dm.name}</span>
-                  {isAgentDm && (
-                    <span className="taut-agent-badge">AGENT · ACP/MCP</span>
-                  )}
-                </button>
-              );
-            })}
-
-            {agentPrincipals.map((agent) => {
-              const cfg = agentConfigMap.get(agent.id);
-              const protocolLabel =
-                cfg?.harness === "t3_code" ? "AGENT · MCP" : "AGENT · ACP/MCP";
-              return (
-                <button
-                  key={agent.id}
-                  type="button"
-                  className="taut-dm-item"
-                  onClick={() => onSelectAgentPrincipal(agent)}
-                  title={`${agent.display_name} (${cfg?.model ?? "local paired"})`}
-                >
-                  <span
-                    className="taut-dm-avatar taut-dm-avatar-agent"
-                    aria-hidden="true"
-                  >
-                    <BotIcon size={12} />
-                  </span>
-                  <span className="taut-dm-name">@{agent.handle}</span>
-                  <span className="taut-agent-badge">{protocolLabel}</span>
                 </button>
               );
             })}
           </div>
+
+          {agentPrincipals.length > 0 && (
+            <>
+              <div className="taut-section-header mt-3">
+                <span className="taut-section-title">Local agents</span>
+              </div>
+              <div className="taut-dm-list">
+                {agentPrincipals.map((agent, aIdx) => {
+                  const rowIdx = humanDmChannels.length + aIdx;
+                  const cfg = agentConfigMap.get(agent.id);
+                  const protocolLabel =
+                    cfg?.harness === "t3_code"
+                      ? "AGENT · MCP"
+                      : "AGENT · ACP/MCP";
+                  const matchingDm = dmChannels.find((d) =>
+                    d.slug.toLowerCase().includes(agent.handle.toLowerCase()),
+                  );
+                  const active =
+                    activeNav === "channel" &&
+                    matchingDm != null &&
+                    activeChannelId === matchingDm.id;
+                  return (
+                    <button
+                      key={agent.id}
+                      ref={(el) => {
+                        dmRefs.current[rowIdx] = el;
+                      }}
+                      type="button"
+                      tabIndex={rowIdx === focusedDmIdx ? 0 : -1}
+                      className={`taut-dm-item${active ? " taut-dm-item-active" : ""}`}
+                      onFocus={() => setFocusedDmIdx(rowIdx)}
+                      onClick={() => onSelectAgentPrincipal(agent)}
+                      onKeyDown={(e) => {
+                        if (e.key === "ArrowDown" && totalDmRows > 0) {
+                          e.preventDefault();
+                          const next = (rowIdx + 1) % totalDmRows;
+                          setFocusedDmIdx(next);
+                          dmRefs.current[next]?.focus();
+                        } else if (e.key === "ArrowUp" && totalDmRows > 0) {
+                          e.preventDefault();
+                          const prev = (rowIdx - 1 + totalDmRows) % totalDmRows;
+                          setFocusedDmIdx(prev);
+                          dmRefs.current[prev]?.focus();
+                        }
+                      }}
+                      title={`${agent.display_name} (${cfg?.model ?? "local paired"})`}
+                    >
+                      <span
+                        className="taut-dm-avatar taut-dm-avatar-agent"
+                        aria-hidden="true"
+                      >
+                        <BotIcon size={12} />
+                        <span className="taut-dm-avatar-dot" />
+                      </span>
+                      <span className="taut-dm-name">@{agent.handle}</span>
+                      <span className="taut-agent-badge">{protocolLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </section>
       </div>
     </aside>

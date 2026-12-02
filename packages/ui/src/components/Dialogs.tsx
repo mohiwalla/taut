@@ -24,10 +24,19 @@ import {
   LockIcon,
   PaletteIcon,
   PlusIcon,
+  RotateCcwIcon,
   SearchIcon,
   ServerIcon,
+  XIcon,
 } from "lucide-react";
 import * as React from "react";
+import {
+  SHORTCUT_DEFINITIONS,
+  type ShortcutActionId,
+  type ShortcutMap,
+  displayShortcut,
+  keyboardEventToCombo,
+} from "../shortcuts/registry";
 import {
   countDescendants,
   formatChannelBreadcrumb,
@@ -62,6 +71,7 @@ export interface QuickSwitcherDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   channels: Channel[];
+  shortcutMap: ShortcutMap;
   onSelectChannel: (channelId: ChannelId) => void;
   onRunAction: (
     action: "search" | "create-channel" | "customizer" | "connect" | "shortcuts",
@@ -72,14 +82,15 @@ export function QuickSwitcherDialog({
   open,
   onOpenChange,
   channels,
+  shortcutMap,
   onSelectChannel,
   onRunAction,
 }: QuickSwitcherDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        showClose={false}
         className="w-[min(560px,calc(100vw-32px))] p-0 overflow-hidden"
-        closeLabel="Close quick switcher"
       >
         <DialogTitle className="sr-only">Quick Switcher</DialogTitle>
         <DialogDescription className="sr-only">
@@ -104,19 +115,29 @@ export function QuickSwitcherDialog({
             }
           }}
         >
-          <div className="flex items-center gap-2.5 border-b border-white/10 px-4 py-3 pr-11">
-            <SearchIcon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
+          <div className="flex h-12 items-center gap-2.5 border-b border-white/10 px-3.5">
+            <SearchIcon
+              size={15}
+              className="shrink-0 text-zinc-400"
+              aria-hidden="true"
+            />
             <CommandInput
               aria-label="Jump to channel or command"
               placeholder="Jump to #channel, DM, or command..."
-              className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 outline-none"
+              className="h-full flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
+            <DialogClose
+              aria-label="Close quick switcher"
+              className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100"
+            >
+              <XIcon size={15} aria-hidden="true" />
+            </DialogClose>
           </div>
-          <CommandEmpty className="py-10 text-center text-sm text-zinc-500">
+          <CommandEmpty className="empty:hidden py-8 text-center text-sm text-zinc-500">
             No matching channels or actions.
           </CommandEmpty>
           <CommandList className="max-h-96 overflow-y-auto p-2">
-            <CommandGroup className="mb-2">
+            <CommandGroup className="mb-1.5">
               <CommandGroupLabel className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                 Channels &amp; Direct Messages
               </CommandGroupLabel>
@@ -131,11 +152,21 @@ export function QuickSwitcherDialog({
                   >
                     <span className="inline-flex items-center gap-2 truncate">
                       {ch.is_private ? (
-                        <LockIcon size={13} className="shrink-0 opacity-75" aria-hidden="true" />
+                        <LockIcon
+                          size={13}
+                          className="shrink-0 opacity-75"
+                          aria-hidden="true"
+                        />
                       ) : (
-                        <HashIcon size={13} className="shrink-0 opacity-75" aria-hidden="true" />
+                        <HashIcon
+                          size={13}
+                          className="shrink-0 opacity-75"
+                          aria-hidden="true"
+                        />
                       )}
-                      <span className="truncate font-medium">{crumb}</span>
+                      <span className="truncate font-medium">
+                        {ch.is_dm ? ch.name : crumb.replace(/^#/, "")}
+                      </span>
                     </span>
                     {ch.topic && (
                       <span className="max-w-[200px] truncate text-xs opacity-65">
@@ -154,7 +185,7 @@ export function QuickSwitcherDialog({
               <CommandItem
                 value="act:search"
                 label="Search messages local FTS5"
-                shortcut="mod+g"
+                shortcut={shortcutMap.search_workspace}
                 className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-2.5 py-2 text-[13px] text-zinc-200 outline-none data-[highlighted]:bg-[#1264a3] data-[highlighted]:text-white"
               >
                 <span className="inline-flex items-center gap-2">
@@ -196,7 +227,7 @@ export function QuickSwitcherDialog({
               <CommandItem
                 value="act:shortcuts"
                 label="Keyboard shortcuts"
-                shortcut="mod+/"
+                shortcut={shortcutMap.show_shortcuts}
                 className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-2.5 py-2 text-[13px] text-zinc-200 outline-none data-[highlighted]:bg-[#1264a3] data-[highlighted]:text-white"
               >
                 <span className="inline-flex items-center gap-2">
@@ -214,14 +245,16 @@ export function QuickSwitcherDialog({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Local FTS5 Search Dialog (Cmd/Ctrl+G)                                      */
+/* Local FTS5 Search Dialog (Cmd/Ctrl+G workspace, Cmd/Ctrl+F channel)        */
 /* -------------------------------------------------------------------------- */
 
 export interface SearchDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialQuery?: string;
-  onSearch: (query: string) => Promise<SearchHit[]>;
+  scopedChannel?: Channel | null;
+  onClearScope?: () => void;
+  onSearch: (query: string, channelId?: ChannelId | null) => Promise<SearchHit[]>;
   onJumpToHit: (hit: SearchHit) => void;
 }
 
@@ -229,6 +262,8 @@ export function SearchDialog({
   open,
   onOpenChange,
   initialQuery = "",
+  scopedChannel = null,
+  onClearScope,
   onSearch,
   onJumpToHit,
 }: SearchDialogProps) {
@@ -249,7 +284,7 @@ export function SearchDialog({
       return;
     }
     setLoading(true);
-    void onSearch(trimmed)
+    void onSearch(trimmed, scopedChannel?.id ?? null)
       .then((res) => {
         if (active) setHits(res);
       })
@@ -259,7 +294,7 @@ export function SearchDialog({
     return () => {
       active = false;
     };
-  }, [open, query, onSearch]);
+  }, [open, query, scopedChannel, onSearch]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -268,11 +303,31 @@ export function SearchDialog({
         closeLabel="Close search"
       >
         <DialogHeader>
-          <DialogTitle>Search Workspace</DialogTitle>
+          <DialogTitle>
+            {scopedChannel
+              ? `Search in #${scopedChannel.name}`
+              : "Search Workspace"}
+          </DialogTitle>
           <DialogDescription>
             Instant local FTS5 search across channels, diffs, and agent runs.
           </DialogDescription>
         </DialogHeader>
+
+        {scopedChannel && onClearScope && (
+          <div className="mb-2.5 flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-[#1d9bd1]/15 px-2 py-1 text-xs font-medium text-[#1d9bd1]">
+              in:#{scopedChannel.name}
+              <button
+                type="button"
+                aria-label="Search all channels"
+                onClick={onClearScope}
+                className="cursor-pointer opacity-75 hover:opacity-100"
+              >
+                <XIcon size={12} aria-hidden="true" />
+              </button>
+            </span>
+          </div>
+        )}
 
         <div className="relative mb-3">
           <SearchIcon
@@ -471,7 +526,9 @@ export function ConnectServerDialog({
               role="status"
               data-sso-url={ssoNotice.url}
             >
-              <strong className="text-zinc-200">{ssoNotice.provider} OIDC:</strong>{" "}
+              <strong className="text-zinc-200">
+                {ssoNotice.provider} OIDC:
+              </strong>{" "}
               {transportKind === "mock" ? (
                 <>
                   Offline mock preview active — in live mode this redirects to{" "}
@@ -585,7 +642,7 @@ export function ConnectServerDialog({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Create Channel / Nested Subchannel Dialog (Real shadcn Select!)            */
+/* Create Channel / Nested Subchannel Dialog                                  */
 /* -------------------------------------------------------------------------- */
 
 const ROOT_PARENT_VALUE = "__root__";
@@ -767,6 +824,121 @@ export function CreateChannelDialog({
 }
 
 /* -------------------------------------------------------------------------- */
+/* Move / Reparent Channel Dialog                                             */
+/* -------------------------------------------------------------------------- */
+
+export interface MoveChannelDialogProps {
+  channel: Channel | null;
+  channels: Channel[];
+  onClose: () => void;
+  onMoveChannel: (
+    channelId: ChannelId,
+    newParentId: ChannelId | null,
+  ) => Promise<void>;
+}
+
+export function MoveChannelDialog({
+  channel,
+  channels,
+  onClose,
+  onMoveChannel,
+}: MoveChannelDialogProps) {
+  const [targetParent, setTargetParent] = React.useState<string>(
+    ROOT_PARENT_VALUE,
+  );
+  const [moving, setMoving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (channel) {
+      setTargetParent(channel.parent_id ?? ROOT_PARENT_VALUE);
+    }
+  }, [channel]);
+
+  const validTargets = React.useMemo(() => {
+    if (!channel) return [];
+    const prefix = `${channel.path}.`;
+    return channels.filter(
+      (c) =>
+        !c.is_dm &&
+        !c.archived_at &&
+        c.id !== channel.id &&
+        !c.path.startsWith(prefix),
+    );
+  }, [channel, channels]);
+
+  const handleConfirm = async () => {
+    if (!channel) return;
+    setMoving(true);
+    try {
+      const nextParent =
+        targetParent === ROOT_PARENT_VALUE ? null : targetParent;
+      await onMoveChannel(channel.id, nextParent);
+      onClose();
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={Boolean(channel)}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        className="w-[min(440px,calc(100vw-32px))]"
+        closeLabel="Close move channel dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>Move #{channel?.name ?? "channel"}</DialogTitle>
+          <DialogDescription>
+            Reparent this channel and all of its nested subchannels in the ltree hierarchy.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-1.5">
+          <Label>New Parent Channel</Label>
+          <Select
+            value={targetParent}
+            onValueChange={(next) => {
+              if (typeof next === "string") setTargetParent(next);
+            }}
+          >
+            <SelectTrigger aria-label="New parent channel">
+              <SelectValue placeholder="None (top-level channel)" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ROOT_PARENT_VALUE}>
+                None (top-level channel)
+              </SelectItem>
+              {validTargets.map((ch) => (
+                <SelectItem key={ch.id} value={ch.id}>
+                  {formatChannelBreadcrumb(ch, channels)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={moving}
+            onClick={() => void handleConfirm()}
+          >
+            {moving ? "Moving…" : "Move Channel"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /* Delete Channel Dialog (Cascade vs Reparent strategy)                       */
 /* -------------------------------------------------------------------------- */
 
@@ -889,53 +1061,145 @@ export function DeleteChannelDialog({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Keyboard Shortcuts Dialog (Cmd/Ctrl+/)                                     */
+/* Remappable Keyboard Shortcuts Dialog (Cmd/Ctrl+/)                          */
 /* -------------------------------------------------------------------------- */
 
-const SHORTCUTS_LIST = [
-  { keys: "Cmd / Ctrl + K", label: "Quick Switcher (channels, DMs, actions)" },
-  { keys: "Cmd / Ctrl + G", label: "Local FTS5 Search" },
-  { keys: "Alt + Up / Down", label: "Previous / Next channel in tree" },
-  { keys: "Alt + Shift + Up / Down", label: "Previous / Next unread channel" },
-  { keys: "Up (empty composer)", label: "Inline edit your last message" },
-  { keys: "Cmd / Ctrl + Shift + T", label: "Toggle Threads view" },
-  { keys: "Cmd / Ctrl + Shift + H", label: "Toggle Huddles view" },
-  { keys: "Cmd / Ctrl + /", label: "Show Keyboard Shortcuts" },
-];
+export interface ShortcutsDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  shortcutMap: ShortcutMap;
+  onRemapShortcut: (actionId: ShortcutActionId, nextKeys: string) => void;
+  onResetShortcuts: () => void;
+}
 
 export function ShortcutsDialog({
   open,
   onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
+  shortcutMap,
+  onRemapShortcut,
+  onResetShortcuts,
+}: ShortcutsDialogProps) {
+  const [recordingId, setRecordingId] =
+    React.useState<ShortcutActionId | null>(null);
+
+  React.useEffect(() => {
+    if (!open) setRecordingId(null);
+  }, [open]);
+
+  React.useEffect(() => {
+    if (!recordingId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingId(null);
+        return;
+      }
+      const combo = keyboardEventToCombo(e);
+      if (combo) {
+        onRemapShortcut(recordingId, combo);
+        setRecordingId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recordingId, onRemapShortcut]);
+
+  const categories: Array<"Navigation" | "Views" | "Workspace"> = [
+    "Navigation",
+    "Views",
+    "Workspace",
+  ];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="w-[min(480px,calc(100vw-32px))]"
+        className="w-[min(540px,calc(100vw-32px))]"
         closeLabel="Close shortcuts"
       >
         <DialogHeader>
           <DialogTitle>Keyboard Shortcuts</DialogTitle>
           <DialogDescription>
-            Slack-familiar defaults powered by @ui-sdk/core Shortcuts.
+            Slack-familiar defaults powered by @ui-sdk/core Shortcuts. Click any keycap to remap it.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-1.5">
-          {SHORTCUTS_LIST.map((s) => (
-            <div
-              key={s.keys}
-              className="flex items-center justify-between rounded-md border border-white/6 bg-[#141619] px-3 py-2 text-[13px] text-zinc-200"
-            >
-              <span>{s.label}</span>
-              <kbd className="rounded border border-white/12 bg-[#1c1e22] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                {s.keys}
-              </kbd>
+        <div className="max-h-[58vh] space-y-4 overflow-y-auto pr-1">
+          {categories.map((cat) => (
+            <div key={cat} className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                {cat}
+              </div>
+              {SHORTCUT_DEFINITIONS.filter((d) => d.category === cat).map(
+                (def) => {
+                  const isRecording = recordingId === def.id;
+                  const keys = shortcutMap[def.id] ?? def.defaultKeys;
+                  return (
+                    <div
+                      key={def.id}
+                      className="flex items-center justify-between gap-3 rounded-md border border-white/6 bg-[#141619] px-3 py-2 text-[13px] text-zinc-200"
+                    >
+                      <span>{def.label}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remap ${def.label}`}
+                        onClick={() =>
+                          setRecordingId(isRecording ? null : def.id)
+                        }
+                        className={`cursor-pointer rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                          isRecording
+                            ? "border-[#1d9bd1] bg-[#1d9bd1]/20 text-[#60c2ec]"
+                            : "border-white/12 bg-[#1c1e22] text-zinc-300 hover:border-white/30"
+                        }`}
+                      >
+                        {isRecording ? "Press keys…" : displayShortcut(keys)}
+                      </button>
+                    </div>
+                  );
+                },
+              )}
             </div>
           ))}
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              Message &amp; Landmark Controls
+            </div>
+            <div className="flex items-center justify-between rounded-md border border-white/6 bg-[#141619] px-3 py-2 text-[13px] text-zinc-200">
+              <span>Inline edit last message (empty composer)</span>
+              <kbd className="rounded border border-white/12 bg-[#1c1e22] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+                ↑
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between rounded-md border border-white/6 bg-[#141619] px-3 py-2 text-[13px] text-zinc-200">
+              <span>Focused message: Thread / Edit / React / Delete</span>
+              <kbd className="rounded border border-white/12 bg-[#1c1e22] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+                T · E · R · ⌫
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between rounded-md border border-white/6 bg-[#141619] px-3 py-2 text-[13px] text-zinc-200">
+              <span>Cycle focus across landmarks / Switch workspaces</span>
+              <kbd className="rounded border border-white/12 bg-[#1c1e22] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+                F6 · ⌘1–9
+              </kbd>
+            </div>
+          </div>
         </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onResetShortcuts}
+          >
+            <RotateCcwIcon size={13} aria-hidden="true" />
+            Reset Defaults
+          </Button>
+          <DialogClose className={buttonVariants({ variant: "primary", size: "sm" })}>
+            Done
+          </DialogClose>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

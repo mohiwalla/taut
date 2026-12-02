@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { extractMarkdownText, formatTime } from "../utils/channels";
+import { EmojiPickerPopover } from "./EmojiPickerPopover";
 import { MessageBlocks } from "./MessageBlocks";
 
 export interface MessageItemProps {
@@ -26,11 +27,21 @@ export interface MessageItemProps {
   principalsById: Map<PrincipalId, Principal>;
   isEditing: boolean;
   isThreadView?: boolean;
+  tabIndex?: number;
+  rowRef?: (el: HTMLElement | null) => void;
+  onRowFocus?: () => void;
+  onRowKeyDown?: (e: React.KeyboardEvent<HTMLElement>) => void;
   onStartEdit: (messageId: MessageId) => void;
   onCancelEdit: () => void;
-  onSaveEdit: (messageId: MessageId, nextBlocks: MessageBlock[]) => Promise<void> | void;
+  onSaveEdit: (
+    messageId: MessageId,
+    nextBlocks: MessageBlock[],
+  ) => Promise<void> | void;
   onDelete: (messageId: MessageId) => Promise<void> | void;
-  onToggleReaction: (messageId: MessageId, emoji: string) => Promise<void> | void;
+  onToggleReaction: (
+    messageId: MessageId,
+    emoji: string,
+  ) => Promise<void> | void;
   onOpenThread?: (message: Message) => void;
   onDecideApproval?: (
     runId: AgentRunId,
@@ -50,6 +61,10 @@ export function MessageItem({
   principalsById,
   isEditing,
   isThreadView = false,
+  tabIndex,
+  rowRef,
+  onRowFocus,
+  onRowKeyDown,
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
@@ -63,6 +78,7 @@ export function MessageItem({
   const [draft, setDraft] = React.useState(() =>
     extractMarkdownText(message.blocks),
   );
+  const [emojiPickerOpen, setEmojiPickerOpen] = React.useState(false);
   const editRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   React.useEffect(() => {
@@ -98,8 +114,35 @@ export function MessageItem({
     .map((s) => s[0]?.toUpperCase() ?? "")
     .join("");
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    onRowKeyDown?.(e);
+    if (e.defaultPrevented || isEditing) return;
+    // Only run single-key message actions when the article itself is focused
+    if (e.target !== e.currentTarget) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const key = e.key.toLowerCase();
+    if (key === "t" && !isThreadView && onOpenThread) {
+      e.preventDefault();
+      onOpenThread(message);
+    } else if (key === "e" && isOwn) {
+      e.preventDefault();
+      onStartEdit(message.id);
+    } else if (key === "r") {
+      e.preventDefault();
+      setEmojiPickerOpen(true);
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      void onDelete(message.id);
+    }
+  };
+
   return (
     <article
+      ref={rowRef}
+      tabIndex={tabIndex}
+      onFocus={onRowFocus}
+      onKeyDown={handleKeyDown}
       className={`taut-message-row${isEditing ? " taut-message-editing" : ""}`}
       data-message-id={message.id}
     >
@@ -185,6 +228,15 @@ export function MessageItem({
                 </button>
               );
             })}
+            <EmojiPickerPopover
+              triggerLabel="Add another reaction"
+              triggerClassName="taut-reaction-pill"
+              side="top"
+              align="start"
+              onSelect={(emoji) => void onToggleReaction(message.id, emoji)}
+            >
+              <SmilePlusIcon size={13} aria-hidden="true" />
+            </EmojiPickerPopover>
           </div>
         )}
 
@@ -228,20 +280,22 @@ export function MessageItem({
               {emoji}
             </button>
           ))}
-          <button
-            type="button"
-            className="taut-action-btn"
-            title="Add reaction"
-            aria-label="Add reaction"
-            onClick={() => void onToggleReaction(message.id, "🔥")}
+          <EmojiPickerPopover
+            open={emojiPickerOpen}
+            onOpenChange={setEmojiPickerOpen}
+            triggerLabel="Add reaction"
+            triggerClassName="taut-action-btn"
+            side="top"
+            align="end"
+            onSelect={(emoji) => void onToggleReaction(message.id, emoji)}
           >
             <SmilePlusIcon size={14} aria-hidden="true" />
-          </button>
+          </EmojiPickerPopover>
           {!isThreadView && onOpenThread && (
             <button
               type="button"
               className="taut-action-btn"
-              title="Reply in thread"
+              title="Reply in thread (T)"
               aria-label="Reply in thread"
               onClick={() => onOpenThread(message)}
             >
@@ -252,7 +306,7 @@ export function MessageItem({
             <button
               type="button"
               className="taut-action-btn"
-              title="Edit message (no time limit)"
+              title="Edit message (E — no time limit)"
               aria-label="Edit message"
               onClick={() => onStartEdit(message.id)}
             >
@@ -262,7 +316,7 @@ export function MessageItem({
           <button
             type="button"
             className="taut-action-btn taut-action-btn-danger"
-            title="Delete message"
+            title="Delete message (Delete)"
             aria-label="Delete message"
             onClick={() => void onDelete(message.id)}
           >

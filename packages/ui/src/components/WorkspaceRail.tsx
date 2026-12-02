@@ -7,7 +7,12 @@ import {
   PlusIcon,
   SparklesIcon,
 } from "lucide-react";
+import * as React from "react";
 import type { SidebarNavSection } from "./Sidebar";
+import {
+  WorkspaceSwitcherPopover,
+  workspaceInitials,
+} from "./WorkspaceSwitcherPopover";
 
 export interface WorkspaceRailProps {
   workspaces: Workspace[];
@@ -15,18 +20,23 @@ export interface WorkspaceRailProps {
   currentPrincipal?: Principal | null;
   activeNav: SidebarNavSection;
   transportKind: "tauri" | "http" | "mock";
+  railRef?: React.RefObject<HTMLElement | null>;
   onSelectWorkspace: (workspaceId: WorkspaceId) => void;
   onSelectNav: (nav: SidebarNavSection) => void;
   onOpenConnectServer: () => void;
 }
 
-function workspaceInitials(name: string): string {
-  const words = name.trim().split(/\s+/);
-  if (words.length >= 2) {
-    return `${words[0]?.[0] ?? ""}${words[1]?.[0] ?? ""}`.toUpperCase();
-  }
-  return name.slice(0, 2).toUpperCase() || "WS";
-}
+const RAIL_TABS: Array<{
+  nav: SidebarNavSection;
+  label: string;
+  icon: React.ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+}> = [
+  { nav: "channel", label: "Home", icon: HomeIcon },
+  { nav: "dms", label: "DMs", icon: MessagesSquareIcon },
+  { nav: "activity", label: "Activity", icon: BellIcon },
+  { nav: "later", label: "Later", icon: BookmarkIcon },
+  { nav: "agents", label: "Agents", icon: SparklesIcon },
+];
 
 export function WorkspaceRail({
   workspaces,
@@ -34,10 +44,17 @@ export function WorkspaceRail({
   currentPrincipal,
   activeNav,
   transportKind,
+  railRef,
   onSelectWorkspace,
   onSelectNav,
   onOpenConnectServer,
 }: WorkspaceRailProps) {
+  const activeWs =
+    workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null;
+
+  const tabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const [focusedTabIdx, setFocusedTabIdx] = React.useState(0);
+
   const meInitials = currentPrincipal?.display_name
     ? currentPrincipal.display_name
         .split(/\s+/)
@@ -47,92 +64,79 @@ export function WorkspaceRail({
     : "U";
 
   return (
-    <nav className="taut-rail" aria-label="Workspaces">
+    <nav ref={railRef} className="taut-rail" aria-label="Workspaces">
       <div className="taut-rail-top">
-        <div className="taut-rail-ws-list">
-          {workspaces.map((ws) => {
-            const active = ws.id === activeWorkspaceId;
+        <WorkspaceSwitcherPopover
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspace={onSelectWorkspace}
+          onOpenConnectServer={onOpenConnectServer}
+          triggerClassName="taut-rail-org-btn"
+          triggerAriaLabel={`Switch workspace (${activeWs?.name ?? "Taut"})`}
+          triggerTitle={
+            activeWs
+              ? `${activeWs.name} — click to switch workspaces`
+              : "Switch workspace"
+          }
+          side="right"
+          align="start"
+        >
+          <span>{activeWs ? workspaceInitials(activeWs.name) : "T"}</span>
+        </WorkspaceSwitcherPopover>
+
+        <div
+          className="taut-rail-tabs"
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="App sections"
+        >
+          {RAIL_TABS.map((tab, idx) => {
+            const Icon = tab.icon;
+            const selected = activeNav === tab.nav;
             return (
               <button
-                key={ws.id}
+                key={tab.nav}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 type="button"
-                className={`taut-rail-btn${active ? " taut-rail-btn-active" : ""}`}
-                aria-label={`Workspace ${ws.name}`}
-                aria-current={active ? "true" : undefined}
-                title={`${ws.name} (${ws.server_url})`}
-                onClick={() => onSelectWorkspace(ws.id)}
+                role="tab"
+                tabIndex={idx === focusedTabIdx ? 0 : -1}
+                aria-selected={selected}
+                className={`taut-rail-tab${selected ? " taut-rail-tab-active" : ""}`}
+                onFocus={() => setFocusedTabIdx(idx)}
+                onClick={() => onSelectNav(tab.nav)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const next = (idx + 1) % RAIL_TABS.length;
+                    setFocusedTabIdx(next);
+                    tabRefs.current[next]?.focus();
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const prev =
+                      (idx - 1 + RAIL_TABS.length) % RAIL_TABS.length;
+                    setFocusedTabIdx(prev);
+                    tabRefs.current[prev]?.focus();
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    setFocusedTabIdx(0);
+                    tabRefs.current[0]?.focus();
+                  } else if (e.key === "End") {
+                    e.preventDefault();
+                    const last = RAIL_TABS.length - 1;
+                    setFocusedTabIdx(last);
+                    tabRefs.current[last]?.focus();
+                  }
+                }}
               >
-                <span>{workspaceInitials(ws.name)}</span>
+                <span className="taut-rail-tab-icon">
+                  <Icon size={18} aria-hidden={true} />
+                </span>
+                <span className="taut-rail-tab-label">{tab.label}</span>
               </button>
             );
           })}
-        </div>
-
-        <div className="taut-rail-tabs" role="tablist" aria-label="App sections">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeNav === "channel"}
-            className={`taut-rail-tab${activeNav === "channel" ? " taut-rail-tab-active" : ""}`}
-            onClick={() => onSelectNav("channel")}
-          >
-            <span className="taut-rail-tab-icon">
-              <HomeIcon size={18} aria-hidden="true" />
-            </span>
-            <span className="taut-rail-tab-label">Home</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeNav === "dms"}
-            className={`taut-rail-tab${activeNav === "dms" ? " taut-rail-tab-active" : ""}`}
-            onClick={() => onSelectNav("dms")}
-          >
-            <span className="taut-rail-tab-icon">
-              <MessagesSquareIcon size={18} aria-hidden="true" />
-            </span>
-            <span className="taut-rail-tab-label">DMs</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeNav === "activity"}
-            className={`taut-rail-tab${activeNav === "activity" ? " taut-rail-tab-active" : ""}`}
-            onClick={() => onSelectNav("activity")}
-          >
-            <span className="taut-rail-tab-icon">
-              <BellIcon size={18} aria-hidden="true" />
-            </span>
-            <span className="taut-rail-tab-label">Activity</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeNav === "later"}
-            className={`taut-rail-tab${activeNav === "later" ? " taut-rail-tab-active" : ""}`}
-            onClick={() => onSelectNav("later")}
-          >
-            <span className="taut-rail-tab-icon">
-              <BookmarkIcon size={18} aria-hidden="true" />
-            </span>
-            <span className="taut-rail-tab-label">Later</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeNav === "agents"}
-            className={`taut-rail-tab${activeNav === "agents" ? " taut-rail-tab-active" : ""}`}
-            onClick={() => onSelectNav("agents")}
-          >
-            <span className="taut-rail-tab-icon">
-              <SparklesIcon size={18} aria-hidden="true" />
-            </span>
-            <span className="taut-rail-tab-label">Agents</span>
-          </button>
         </div>
       </div>
 

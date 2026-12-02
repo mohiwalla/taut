@@ -11,10 +11,12 @@ import {
   PaperclipIcon,
   SendHorizontalIcon,
   SlashIcon,
+  SmileIcon,
   XIcon,
 } from "lucide-react";
 import * as React from "react";
 import { formatBytes } from "../utils/channels";
+import { EmojiPickerPopover } from "./EmojiPickerPopover";
 
 export interface ComposerCommand {
   name: string;
@@ -25,7 +27,7 @@ const SLASH_COMMANDS: ComposerCommand[] = [
   { name: "/new-channel", description: "Create a new channel or subchannel" },
   { name: "/search", description: "Search workspace messages (Cmd/Ctrl+G)" },
   { name: "/theme", description: "Open Live UI Customizer" },
-  { name: "/shortcuts", description: "View Slack-familiar keyboard shortcuts" },
+  { name: "/shortcuts", description: "View & remap keyboard shortcuts" },
   { name: "/huddle", description: "Post a live Huddle card in this channel" },
 ];
 
@@ -33,6 +35,7 @@ export interface ComposerProps {
   placeholder: string;
   ariaLabel: string;
   principals: Principal[];
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSend: (blocks: MessageBlock[], rawText: string) => Promise<void> | void;
   onTriggerAgent?: (agent: Principal, prompt: string) => Promise<void> | void;
   onUploadFile?: (file: File) => Promise<AttachmentRecord>;
@@ -44,6 +47,7 @@ export function Composer({
   placeholder,
   ariaLabel,
   principals,
+  inputRef,
   onSend,
   onTriggerAgent,
   onUploadFile,
@@ -56,8 +60,11 @@ export function Composer({
   const [dragActive, setDragActive] = React.useState(false);
   const [showMentions, setShowMentions] = React.useState(false);
   const [showCommands, setShowCommands] = React.useState(false);
+  const [mentionIndex, setMentionIndex] = React.useState(0);
+  const [commandIndex, setCommandIndex] = React.useState(0);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const internalRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = inputRef ?? internalRef;
 
   const mentionMatch = text.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
   const commandMatch = text.match(/^\/([a-zA-Z0-9_-]*)$/);
@@ -86,9 +93,20 @@ export function Composer({
     );
   }, [commandMatch]);
 
-  const mentionPopupOpen = showMentions || Boolean(mentionMatch);
+  const mentionPopupOpen =
+    (showMentions || Boolean(mentionMatch)) && filteredMentions.length > 0;
   const commandPopupOpen =
-    !mentionPopupOpen && (showCommands || Boolean(commandMatch));
+    !mentionPopupOpen &&
+    (showCommands || Boolean(commandMatch)) &&
+    filteredCommands.length > 0;
+
+  React.useEffect(() => {
+    setMentionIndex(0);
+  }, [filteredMentions.length, mentionMatch?.[1]]);
+
+  React.useEffect(() => {
+    setCommandIndex(0);
+  }, [filteredCommands.length, commandMatch?.[1]]);
 
   const insertMention = (principal: Principal) => {
     setText((prev) => {
@@ -99,6 +117,11 @@ export function Composer({
       return `${prev}${sep}@${principal.handle} `;
     });
     setShowMentions(false);
+    textareaRef.current?.focus();
+  };
+
+  const insertEmoji = (emoji: string) => {
+    setText((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}${emoji} `);
     textareaRef.current?.focus();
   };
 
@@ -172,6 +195,12 @@ export function Composer({
     }
   };
 
+  const activePopupOptionId = mentionPopupOpen
+    ? `taut-mention-opt-${mentionIndex}`
+    : commandPopupOpen
+      ? `taut-cmd-opt-${commandIndex}`
+      : undefined;
+
   return (
     <div
       className={`taut-composer-wrap${dragActive ? " taut-composer-drag" : ""}`}
@@ -186,22 +215,25 @@ export function Composer({
         void handleFiles(e.dataTransfer.files);
       }}
     >
-      {mentionPopupOpen && filteredMentions.length > 0 && (
+      {mentionPopupOpen && (
         <div
+          id="taut-composer-mentions"
           className="taut-composer-popup"
           role="listbox"
           aria-label="Mention agent or member"
         >
           <div className="taut-composer-popup-header">
-            Mention an agent or teammate
+            Mention an agent or teammate · ↑↓ to navigate · Enter/Tab to select
           </div>
-          {filteredMentions.map((p) => (
+          {filteredMentions.map((p, idx) => (
             <button
               key={p.id}
+              id={`taut-mention-opt-${idx}`}
               type="button"
               role="option"
-              aria-selected={false}
+              aria-selected={idx === mentionIndex}
               className="taut-composer-popup-item"
+              onMouseEnter={() => setMentionIndex(idx)}
               onClick={() => insertMention(p)}
             >
               <span className="taut-composer-popup-primary">
@@ -212,27 +244,32 @@ export function Composer({
                 <span className="taut-muted-text">{p.display_name}</span>
               </span>
               {p.kind === "agent" && (
-                <span className="taut-agent-badge">AGENT · ACP/MCP</span>
+                <span className="taut-agent-badge">AGENT</span>
               )}
             </button>
           ))}
         </div>
       )}
 
-      {commandPopupOpen && filteredCommands.length > 0 && (
+      {commandPopupOpen && (
         <div
+          id="taut-composer-commands"
           className="taut-composer-popup"
           role="listbox"
           aria-label="Slash commands"
         >
-          <div className="taut-composer-popup-header">Commands</div>
-          {filteredCommands.map((cmd) => (
+          <div className="taut-composer-popup-header">
+            Commands · ↑↓ to navigate · Enter/Tab to run
+          </div>
+          {filteredCommands.map((cmd, idx) => (
             <button
               key={cmd.name}
+              id={`taut-cmd-opt-${idx}`}
               type="button"
               role="option"
-              aria-selected={false}
+              aria-selected={idx === commandIndex}
               className="taut-composer-popup-item"
+              onMouseEnter={() => setCommandIndex(idx)}
               onClick={() => applySlashCommand(cmd)}
             >
               <strong>{cmd.name}</strong>
@@ -270,12 +307,79 @@ export function Composer({
         <Textarea
           ref={textareaRef}
           aria-label={ariaLabel}
+          aria-expanded={mentionPopupOpen || commandPopupOpen}
+          aria-controls={
+            mentionPopupOpen
+              ? "taut-composer-mentions"
+              : commandPopupOpen
+                ? "taut-composer-commands"
+                : undefined
+          }
+          aria-activedescendant={activePopupOptionId}
           placeholder={placeholder}
           className="taut-composer-textarea"
           value={text}
           onValueChange={setText}
           rows={2}
           onKeyDown={(e) => {
+            if (mentionPopupOpen) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setMentionIndex((i) => (i + 1) % filteredMentions.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setMentionIndex(
+                  (i) =>
+                    (i - 1 + filteredMentions.length) % filteredMentions.length,
+                );
+                return;
+              }
+              if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                const chosen = filteredMentions[mentionIndex];
+                if (chosen) {
+                  e.preventDefault();
+                  insertMention(chosen);
+                  return;
+                }
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setShowMentions(false);
+                return;
+              }
+            }
+
+            if (commandPopupOpen) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setCommandIndex((i) => (i + 1) % filteredCommands.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setCommandIndex(
+                  (i) =>
+                    (i - 1 + filteredCommands.length) % filteredCommands.length,
+                );
+                return;
+              }
+              if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                const chosen = filteredCommands[commandIndex];
+                if (chosen) {
+                  e.preventDefault();
+                  applySlashCommand(chosen);
+                  return;
+                }
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setShowCommands(false);
+                return;
+              }
+            }
+
             if (e.key === "ArrowUp" && text === "" && onEditLastMessage) {
               e.preventDefault();
               onEditLastMessage();
@@ -314,6 +418,15 @@ export function Composer({
                 <PaperclipIcon size={15} aria-hidden="true" />
               </button>
             )}
+            <EmojiPickerPopover
+              triggerLabel="Insert emoji"
+              triggerClassName="taut-icon-btn"
+              side="top"
+              align="start"
+              onSelect={insertEmoji}
+            >
+              <SmileIcon size={15} aria-hidden="true" />
+            </EmojiPickerPopover>
             <button
               type="button"
               className="taut-icon-btn"

@@ -408,15 +408,15 @@ impl AppState {
             .await
             .map_err(|e| e.to_string())?;
 
-        if let Some(updated_run) = self.daemon.get_run(&input.run_id) {
-            if let Err(err) = self.core.record_agent_run(updated_run) {
-                warn!(
-                    workspace_id = %input.workspace_id,
-                    run_id = %input.run_id,
-                    error = %err,
-                    "failed to record updated agent run status after approval decision"
-                );
-            }
+        if let Some(updated_run) = self.daemon.get_run(&input.run_id)
+            && let Err(err) = self.core.record_agent_run(updated_run)
+        {
+            warn!(
+                workspace_id = %input.workspace_id,
+                run_id = %input.run_id,
+                error = %err,
+                "failed to record updated agent run status after approval decision"
+            );
         }
 
         Ok(updated_msg)
@@ -461,12 +461,29 @@ impl AppState {
 
         for agent_id in mentioned_agents {
             let state = self.clone();
+            let handle = snapshot
+                .principals
+                .iter()
+                .find(|p| p.id == agent_id)
+                .map(|p| p.handle.as_str())
+                .unwrap_or("");
+            let cleaned_prompt = if !handle.is_empty() {
+                let tag = format!("@{handle}");
+                let stripped = markdown_text.replace(&tag, "").trim().to_string();
+                if stripped.is_empty() {
+                    markdown_text.clone()
+                } else {
+                    stripped
+                }
+            } else {
+                markdown_text.clone()
+            };
             let input = StartAgentRunInput {
                 workspace_id: message.workspace_id.clone(),
                 agent_id,
                 channel_id: message.channel_id.clone(),
                 thread_root_id: message.thread_root_id.clone(),
-                prompt: markdown_text.clone(),
+                prompt: cleaned_prompt,
             };
             tokio::spawn(async move {
                 if let Err(err) = state.start_agent_run(input).await {

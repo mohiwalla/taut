@@ -33,6 +33,7 @@ import {
   LockIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PanelLeftIcon,
   PaperclipIcon,
   SearchIcon,
   ShieldCheckIcon,
@@ -45,6 +46,7 @@ import {
   ConnectServerDialog,
   CreateChannelDialog,
   DeleteChannelDialog,
+  MoveChannelDialog,
   QuickSwitcherDialog,
   SearchDialog,
   ShortcutsDialog,
@@ -54,6 +56,14 @@ import { RightDrawer, type RightDrawerMode } from "./components/RightDrawer";
 import { Sidebar, type SidebarNavSection } from "./components/Sidebar";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import { WorkspaceViews } from "./components/WorkspaceViews";
+import {
+  type ShortcutActionId,
+  type ShortcutMap,
+  defaultShortcutMap,
+  displayShortcut,
+  loadShortcutMap,
+  saveShortcutMap,
+} from "./shortcuts/registry";
 import { THEME_PRESETS, resolveThemeTokens } from "./theme/presets";
 import {
   buildChannelTree,
@@ -85,6 +95,10 @@ export function TautApp({
   className,
 }: TautAppProps) {
   const appRef = React.useRef<HTMLDivElement | null>(null);
+  const railRef = React.useRef<HTMLElement | null>(null);
+  const sidebarRef = React.useRef<HTMLElement | null>(null);
+  const feedRef = React.useRef<HTMLDivElement | null>(null);
+  const composerInputRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const [workspaces, setWorkspaces] = React.useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] =
@@ -98,6 +112,11 @@ export function TautApp({
   const [expandedChannelIds, setExpandedChannelIds] = React.useState<string[]>(
     [],
   );
+  const [sidebarOpen, setSidebarOpen] = React.useState(true);
+
+  // Real channel navigation history (Cmd+[ / Cmd+])
+  const [navHistory, setNavHistory] = React.useState<ChannelId[]>([]);
+  const [navHistoryIdx, setNavHistoryIdx] = React.useState(-1);
 
   const [messages, setMessages] = React.useState<Message[]>([]);
   const [editingMessageId, setEditingMessageId] =
@@ -113,14 +132,22 @@ export function TautApp({
     null,
   );
 
+  // Remappable Slack-familiar shortcuts
+  const [shortcutMap, setShortcutMap] = React.useState<ShortcutMap>(() =>
+    loadShortcutMap(),
+  );
+
   // Dialog states
   const [quickSwitcherOpen, setQuickSwitcherOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = React.useState("");
+  const [searchScopeChannelId, setSearchScopeChannelId] =
+    React.useState<ChannelId | null>(null);
   const [connectOpen, setConnectOpen] = React.useState(false);
   const [createChannelOpen, setCreateChannelOpen] = React.useState(false);
   const [createChannelParentId, setCreateChannelParentId] =
     React.useState<ChannelId | null>(null);
+  const [movingChannel, setMovingChannel] = React.useState<Channel | null>(null);
   const [deletingChannel, setDeletingChannel] = React.useState<Channel | null>(
     null,
   );
@@ -132,6 +159,16 @@ export function TautApp({
   activeChannelIdRef.current = activeChannelId;
   const activeThreadRootIdRef = React.useRef(activeThreadRootId);
   activeThreadRootIdRef.current = activeThreadRootId;
+
+  const markChannelRead = React.useCallback((channelId: ChannelId) => {
+    setChannels((prev) =>
+      prev.map((c) =>
+        c.id === channelId && (c.unread_count > 0 || c.mention_count > 0)
+          ? { ...c, unread_count: 0, mention_count: 0 }
+          : c,
+      ),
+    );
+  }, []);
 
   const applyWorkspaceSnapshot = React.useCallback(
     (snap: WorkspaceSnapshot, preferredChannelId?: ChannelId | null) => {
@@ -158,6 +195,13 @@ export function TautApp({
         null;
 
       setActiveChannelId(preferred?.id ?? null);
+      if (preferred) {
+        setNavHistory([preferred.id]);
+        setNavHistoryIdx(0);
+      } else {
+        setNavHistory([]);
+        setNavHistoryIdx(-1);
+      }
       setActiveNav("channel");
       setActiveThreadRootId(null);
       setThreadReplies([]);
@@ -245,9 +289,7 @@ export function TautApp({
           break;
         }
         case "channel_updated": {
-          setChannels((prev) =>
-            prev.map((c) => (c.id === ev.channel.id ? ev.channel : c)),
-          );
+          void transport.listChannels(wsId).then(setChannels);
           break;
         }
         case "channel_deleted": {
@@ -353,6 +395,13 @@ export function TautApp({
     () => channels.find((c) => c.id === activeChannelId) ?? null,
     [channels, activeChannelId],
   );
+  const scopedSearchChannel = React.useMemo(
+    () =>
+      searchScopeChannelId
+        ? channels.find((c) => c.id === searchScopeChannelId) ?? null
+        : null,
+    [channels, searchScopeChannelId],
+  );
   const breadcrumbChain = React.useMemo(
     () => getChannelBreadcrumb(activeChannel, channels),
     [activeChannel, channels],
@@ -391,13 +440,54 @@ export function TautApp({
     [transport, applyWorkspaceSnapshot],
   );
 
-  const handleSelectChannel = React.useCallback((channelId: ChannelId) => {
-    setActiveChannelId(channelId);
-    setActiveNav("channel");
-    setEditingMessageId(null);
-    setActiveThreadRootId(null);
-    setDrawerMode((mode) => (mode === "thread" ? null : mode));
-  }, []);
+  const selectChannelInternal = React.useCallback(
+    (channelId: ChannelId, recordHistory: boolean) => {
+      setActiveChannelId(channelId);
+      setActiveNav("channel");
+      setEditingMessageId(null);
+      setActiveThreadRootId(null);
+      setDrawerMode((mode) => (mode === "thread" ? null : mode));
+      markChannelRead(channelId);
+      if (recordHistory) {
+        setNavHistory((prev) => {
+          const sliced = prev.slice(0, navHistoryIdx + 1);
+          if (sliced[sliced.length - 1] === channelId) return sliced;
+          const next = [...sliced, channelId];
+          setNavHistoryIdx(next.length - 1);
+          return next;
+        });
+      }
+    },
+    [markChannelRead, navHistoryIdx],
+  );
+
+  const handleSelectChannel = React.useCallback(
+    (channelId: ChannelId) => selectChannelInternal(channelId, true),
+    [selectChannelInternal],
+  );
+
+  const canGoBack = navHistoryIdx > 0;
+  const canGoForward = navHistoryIdx >= 0 && navHistoryIdx < navHistory.length - 1;
+
+  const handleHistoryBack = React.useCallback(() => {
+    if (!canGoBack) return;
+    const nextIdx = navHistoryIdx - 1;
+    const target = navHistory[nextIdx];
+    if (target) {
+      setNavHistoryIdx(nextIdx);
+      selectChannelInternal(target, false);
+    }
+  }, [canGoBack, navHistoryIdx, navHistory, selectChannelInternal]);
+
+  const handleHistoryForward = React.useCallback(() => {
+    if (!canGoForward) return;
+    const nextIdx = navHistoryIdx + 1;
+    const target = navHistory[nextIdx];
+    if (target) {
+      setNavHistoryIdx(nextIdx);
+      selectChannelInternal(target, false);
+    }
+  }, [canGoForward, navHistoryIdx, navHistory, selectChannelInternal]);
 
   const stepChannel = React.useCallback(
     (delta: number, unreadOnly: boolean) => {
@@ -453,12 +543,32 @@ export function TautApp({
     setProfile((prev) => (prev ? { ...prev, thread_width: clamped } : prev));
   }, []);
 
+  const handleRemapShortcut = React.useCallback(
+    (actionId: ShortcutActionId, nextKeys: string) => {
+      setShortcutMap((prev) => {
+        const next = { ...prev, [actionId]: nextKeys };
+        saveShortcutMap(next);
+        return next;
+      });
+      toast.success(`Shortcut updated to ${displayShortcut(nextKeys)}`);
+    },
+    [],
+  );
+
+  const handleResetShortcuts = React.useCallback(() => {
+    const defaults = defaultShortcutMap();
+    setShortcutMap(defaults);
+    saveShortcutMap(defaults);
+    toast("Shortcuts reset to Slack defaults");
+  }, []);
+
   // Agent UI Bridge (`@ui-sdk/react/agent` + `@ui-sdk/react/history`)
   const uiAgent = useTautUiAgent(
     {
       getCurrentChannelId: () => activeChannelId,
       switchChannel: handleSelectChannel,
       openSearch: (initialQuery?: string) => {
+        setSearchScopeChannelId(null);
         setSearchInitialQuery(initialQuery ?? "");
         setSearchOpen(true);
       },
@@ -474,61 +584,177 @@ export function TautApp({
     appRef,
   );
 
-  // Slack-familiar keybindings via `@ui-sdk/react/shortcuts`
-  const openQuick = React.useCallback(() => setQuickSwitcherOpen((v) => !v), []);
-  const openSearchDialog = React.useCallback(() => {
-    setSearchInitialQuery("");
-    setSearchOpen(true);
-  }, []);
-  const toggleThreadsNav = React.useCallback(
-    () => setActiveNav((cur) => (cur === "threads" ? "channel" : "threads")),
-    [],
-  );
-  const toggleHuddlesNav = React.useCallback(
-    () => setActiveNav((cur) => (cur === "huddles" ? "channel" : "huddles")),
-    [],
-  );
-  const toggleShortcuts = React.useCallback(
-    () => setShortcutsOpen((v) => !v),
-    [],
-  );
-
-  useShortcut("mod+k", openQuick, {
+  // Full Slack-familiar remappable shortcuts via `@ui-sdk/react/shortcuts`
+  useShortcut(shortcutMap.quick_switcher, () => setQuickSwitcherOpen((v) => !v), {
     allowInInput: true,
     description: "Open Quick Switcher",
   });
-  useShortcut("mod+g", openSearchDialog, {
-    allowInInput: true,
-    description: "Open Local Search",
-  });
-  useShortcut("alt+arrowup", () => stepChannel(-1, false), {
+  useShortcut(
+    shortcutMap.search_workspace,
+    () => {
+      setSearchScopeChannelId(null);
+      setSearchInitialQuery("");
+      setSearchOpen(true);
+    },
+    { allowInInput: true, description: "Search workspace" },
+  );
+  useShortcut(
+    shortcutMap.search_channel,
+    () => {
+      setSearchScopeChannelId(activeChannelId);
+      setSearchInitialQuery("");
+      setSearchOpen(true);
+    },
+    { allowInInput: true, description: "Search current channel" },
+  );
+  useShortcut(shortcutMap.prev_channel, () => stepChannel(-1, false), {
     allowInInput: true,
     description: "Previous channel",
   });
-  useShortcut("alt+arrowdown", () => stepChannel(1, false), {
+  useShortcut(shortcutMap.next_channel, () => stepChannel(1, false), {
     allowInInput: true,
     description: "Next channel",
   });
-  useShortcut("alt+shift+arrowup", () => stepChannel(-1, true), {
+  useShortcut(shortcutMap.prev_unread, () => stepChannel(-1, true), {
     allowInInput: true,
     description: "Previous unread channel",
   });
-  useShortcut("alt+shift+arrowdown", () => stepChannel(1, true), {
+  useShortcut(shortcutMap.next_unread, () => stepChannel(1, true), {
     allowInInput: true,
     description: "Next unread channel",
   });
-  useShortcut("mod+shift+t", toggleThreadsNav, {
+  useShortcut(shortcutMap.history_back, handleHistoryBack, {
     allowInInput: true,
-    description: "Toggle Threads",
+    description: "Navigate back",
   });
-  useShortcut("mod+shift+h", toggleHuddlesNav, {
+  useShortcut(shortcutMap.history_forward, handleHistoryForward, {
     allowInInput: true,
-    description: "Toggle Huddles",
+    description: "Navigate forward",
   });
-  useShortcut("mod+/", toggleShortcuts, {
+  useShortcut(
+    shortcutMap.toggle_sidebar,
+    () => setSidebarOpen((v) => !v),
+    { allowInInput: true, description: "Toggle sidebar" },
+  );
+  useShortcut(
+    shortcutMap.toggle_drawer,
+    () =>
+      setDrawerMode((cur) =>
+        cur ? null : activeThreadRootId ? "thread" : "customizer",
+      ),
+    { allowInInput: true, description: "Toggle right drawer" },
+  );
+  useShortcut(
+    shortcutMap.toggle_threads,
+    () => setActiveNav((cur) => (cur === "threads" ? "channel" : "threads")),
+    { allowInInput: true, description: "Toggle Threads" },
+  );
+  useShortcut(
+    shortcutMap.toggle_dms,
+    () => setActiveNav((cur) => (cur === "dms" ? "channel" : "dms")),
+    { allowInInput: true, description: "Toggle Direct Messages" },
+  );
+  useShortcut(
+    shortcutMap.toggle_activity,
+    () => setActiveNav((cur) => (cur === "activity" ? "channel" : "activity")),
+    { allowInInput: true, description: "Toggle Activity" },
+  );
+  useShortcut(
+    shortcutMap.toggle_later,
+    () => setActiveNav((cur) => (cur === "later" ? "channel" : "later")),
+    { allowInInput: true, description: "Toggle Later" },
+  );
+  useShortcut(
+    shortcutMap.toggle_huddles,
+    () => setActiveNav((cur) => (cur === "huddles" ? "channel" : "huddles")),
+    { allowInInput: true, description: "Toggle Huddles" },
+  );
+  useShortcut(shortcutMap.show_shortcuts, () => setShortcutsOpen((v) => !v), {
     allowInInput: true,
     description: "Show Keyboard Shortcuts",
   });
+
+  // Global Slack extras: Cmd/Ctrl+1..9 workspace switch, F6 landmark cycling, Escape focus recovery
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        const digit = Number(e.key);
+        if (digit >= 1 && digit <= 9) {
+          const target = workspaces[digit - 1];
+          if (target) {
+            e.preventDefault();
+            void handleSelectWorkspace(target.id);
+            return;
+          }
+        }
+      }
+
+      if (e.key === "F6") {
+        e.preventDefault();
+        const landmarks: Array<() => HTMLElement | null> = [
+          () => railRef.current?.querySelector<HTMLElement>("button") ?? null,
+          () =>
+            sidebarRef.current?.querySelector<HTMLElement>(
+              '[role="treeitem"][tabindex="0"], [role="treeitem"], button',
+            ) ?? null,
+          () =>
+            feedRef.current?.querySelector<HTMLElement>(
+              'article[tabindex="0"], article',
+            ) ?? null,
+          () => composerInputRef.current,
+        ];
+        const els = landmarks
+          .map((fn) => fn())
+          .filter((el): el is HTMLElement => el !== null);
+        if (els.length === 0) return;
+        const active = document.activeElement as HTMLElement | null;
+        const curIdx = els.findIndex(
+          (el) => el === active || el.contains(active),
+        );
+        const step = e.shiftKey ? -1 : 1;
+        const next = els[(curIdx + step + els.length) % els.length];
+        next?.focus();
+        return;
+      }
+
+      if (
+        e.key === "Escape" &&
+        !quickSwitcherOpen &&
+        !searchOpen &&
+        !connectOpen &&
+        !createChannelOpen &&
+        !movingChannel &&
+        !deletingChannel &&
+        !shortcutsOpen
+      ) {
+        if (editingMessageId) {
+          setEditingMessageId(null);
+          composerInputRef.current?.focus();
+        } else if (drawerMode) {
+          setDrawerMode(null);
+          composerInputRef.current?.focus();
+        } else if (activeChannelId) {
+          markChannelRead(activeChannelId);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    workspaces,
+    handleSelectWorkspace,
+    quickSwitcherOpen,
+    searchOpen,
+    connectOpen,
+    createChannelOpen,
+    movingChannel,
+    deletingChannel,
+    shortcutsOpen,
+    editingMessageId,
+    drawerMode,
+    activeChannelId,
+    markChannelRead,
+  ]);
 
   // Transport command handlers
   const handleSendMessage = async (blocks: MessageBlock[]) => {
@@ -671,6 +897,22 @@ export function TautApp({
     toast.success(`Created #${created.name}`);
   };
 
+  const handleMoveChannel = async (
+    channelId: ChannelId,
+    newParentId: ChannelId | null,
+  ) => {
+    if (!activeWorkspaceId) return;
+    await transport.moveChannel(activeWorkspaceId, channelId, newParentId);
+    const nextChannels = await transport.listChannels(activeWorkspaceId);
+    setChannels(nextChannels);
+    if (newParentId) {
+      setExpandedChannelIds((prev) =>
+        prev.includes(newParentId) ? prev : [...prev, newParentId],
+      );
+    }
+    toast.success("Channel moved");
+  };
+
   const handleDeleteChannel = async (
     channelId: ChannelId,
     strategy: ChannelDeleteStrategy,
@@ -724,9 +966,16 @@ export function TautApp({
   };
 
   const handleSearch = React.useCallback(
-    async (query: string): Promise<SearchHit[]> => {
+    async (
+      query: string,
+      channelId?: ChannelId | null,
+    ): Promise<SearchHit[]> => {
       if (!activeWorkspaceId) return [];
-      return transport.searchMessages(activeWorkspaceId, query, null);
+      return transport.searchMessages(
+        activeWorkspaceId,
+        query,
+        channelId ?? null,
+      );
     },
     [transport, activeWorkspaceId],
   );
@@ -738,6 +987,7 @@ export function TautApp({
         setCreateChannelOpen(true);
         break;
       case "/search":
+        setSearchScopeChannelId(null);
         setSearchOpen(true);
         break;
       case "/theme":
@@ -804,6 +1054,13 @@ export function TautApp({
 
   const sidebarWidth = profile?.sidebar_width ?? 264;
   const drawerWidth = profile?.thread_width ?? 390;
+  // Native Tauri backend already dispatches `@agent` mentions inside Rust `send_message`;
+  // only invoke `onTriggerAgent` from JS composer in non-Tauri transports (mock/http).
+  const composerMentionTrigger =
+    transport.kind === "tauri"
+      ? undefined
+      : (agent: Principal, prompt: string) =>
+          handleTriggerAgent(agent, prompt, null);
 
   return (
     <div
@@ -823,25 +1080,36 @@ export function TautApp({
           <button
             type="button"
             className="taut-icon-btn"
-            title="Previous channel (Alt+Up)"
-            aria-label="Previous channel"
-            onClick={() => stepChannel(-1, false)}
+            title={`Toggle sidebar (${displayShortcut(shortcutMap.toggle_sidebar)})`}
+            aria-label="Toggle sidebar"
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            <PanelLeftIcon size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="taut-icon-btn"
+            disabled={!canGoBack}
+            title={`Back (${displayShortcut(shortcutMap.history_back)})`}
+            aria-label="Navigate back"
+            onClick={handleHistoryBack}
           >
             <ArrowLeftIcon size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
             className="taut-icon-btn"
-            title="Next channel (Alt+Down)"
-            aria-label="Next channel"
-            onClick={() => stepChannel(1, false)}
+            disabled={!canGoForward}
+            title={`Forward (${displayShortcut(shortcutMap.history_forward)})`}
+            aria-label="Navigate forward"
+            onClick={handleHistoryForward}
           >
             <ArrowRightIcon size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
             className="taut-icon-btn"
-            title="Quick Switcher (Cmd/Ctrl+K)"
+            title={`Quick Switcher (${displayShortcut(shortcutMap.quick_switcher)})`}
             aria-label="Recent channels"
             onClick={() => setQuickSwitcherOpen(true)}
           >
@@ -855,13 +1123,16 @@ export function TautApp({
             className="taut-topbar-search"
             aria-label="Search workspace"
             onClick={() => {
+              setSearchScopeChannelId(null);
               setSearchInitialQuery("");
               setSearchOpen(true);
             }}
           >
             <SearchIcon size={13} aria-hidden="true" />
             <span>Search {snapshot?.workspace.name ?? "Taut"}</span>
-            <kbd className="taut-kbd">⌘G</kbd>
+            <kbd className="taut-kbd">
+              {displayShortcut(shortcutMap.search_workspace)}
+            </kbd>
           </button>
         </div>
 
@@ -869,7 +1140,7 @@ export function TautApp({
           <button
             type="button"
             className="taut-icon-btn"
-            title="Keyboard shortcuts (Cmd/Ctrl+/)"
+            title={`Keyboard shortcuts (${displayShortcut(shortcutMap.show_shortcuts)})`}
             aria-label="Help and keyboard shortcuts"
             onClick={() => setShortcutsOpen(true)}
           >
@@ -880,6 +1151,7 @@ export function TautApp({
 
       <div className="taut-body">
         <WorkspaceRail
+          railRef={railRef}
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}
           currentPrincipal={snapshot?.current_principal ?? null}
@@ -891,59 +1163,74 @@ export function TautApp({
         />
 
         <div className="taut-workspace-frame">
-          <Sidebar
-            workspace={snapshot?.workspace ?? null}
-            width={sidebarWidth}
-            channelTree={channelTree}
-            dmChannels={dmChannels}
-            principals={principals}
-            agentConfigs={snapshot?.agent_configs ?? []}
-            activeChannelId={activeChannelId}
-            activeNav={activeNav}
-            expandedChannelIds={expandedChannelIds}
-            onExpandedChange={setExpandedChannelIds}
-            onSelectChannel={handleSelectChannel}
-            onSelectNav={setActiveNav}
-            onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
-            onOpenSearch={() => {
-              setSearchInitialQuery("");
-              setSearchOpen(true);
-            }}
-            onToggleCustomizer={() =>
-              setDrawerMode((m) => (m === "customizer" ? null : "customizer"))
-            }
-            onOpenCreateChannel={(parentId) => {
-              setCreateChannelParentId(parentId);
-              setCreateChannelOpen(true);
-            }}
-            onOpenDeleteChannel={(ch) => setDeletingChannel(ch)}
-            onSelectAgentPrincipal={(agent) => {
-              const matchingDm = dmChannels.find((d) =>
-                d.slug.toLowerCase().includes(agent.handle.toLowerCase()),
-              );
-              if (matchingDm) {
-                handleSelectChannel(matchingDm.id);
-              } else {
-                toast(`Mention @${agent.handle} in any channel to start a local run.`);
-              }
-            }}
-          />
+          {sidebarOpen && (
+            <>
+              <Sidebar
+                sidebarRef={sidebarRef}
+                workspace={snapshot?.workspace ?? null}
+                workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
+                width={sidebarWidth}
+                channelTree={channelTree}
+                dmChannels={dmChannels}
+                principals={principals}
+                agentConfigs={snapshot?.agent_configs ?? []}
+                activeChannelId={activeChannelId}
+                activeNav={activeNav}
+                expandedChannelIds={expandedChannelIds}
+                onExpandedChange={setExpandedChannelIds}
+                onSelectWorkspace={(id) => void handleSelectWorkspace(id)}
+                onOpenConnectServer={() => setConnectOpen(true)}
+                onSelectChannel={handleSelectChannel}
+                onSelectNav={setActiveNav}
+                onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
+                onOpenSearch={() => {
+                  setSearchScopeChannelId(null);
+                  setSearchInitialQuery("");
+                  setSearchOpen(true);
+                }}
+                onToggleCustomizer={() =>
+                  setDrawerMode((m) =>
+                    m === "customizer" ? null : "customizer",
+                  )
+                }
+                onOpenCreateChannel={(parentId) => {
+                  setCreateChannelParentId(parentId);
+                  setCreateChannelOpen(true);
+                }}
+                onOpenMoveChannel={(ch) => setMovingChannel(ch)}
+                onOpenDeleteChannel={(ch) => setDeletingChannel(ch)}
+                onSelectAgentPrincipal={(agent) => {
+                  const matchingDm = dmChannels.find((d) =>
+                    d.slug.toLowerCase().includes(agent.handle.toLowerCase()),
+                  );
+                  if (matchingDm) {
+                    handleSelectChannel(matchingDm.id);
+                  } else {
+                    setActiveNav("agents");
+                  }
+                }}
+              />
 
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize sidebar"
-            aria-valuemin={200}
-            aria-valuemax={420}
-            aria-valuenow={sidebarWidth}
-            tabIndex={0}
-            className="taut-resize-handle"
-            onPointerDown={startSidebarDrag}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowLeft") updateSidebarWidth(sidebarWidth - 12);
-              if (e.key === "ArrowRight") updateSidebarWidth(sidebarWidth + 12);
-            }}
-          />
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize sidebar"
+                aria-valuemin={200}
+                aria-valuemax={420}
+                aria-valuenow={sidebarWidth}
+                tabIndex={0}
+                className="taut-resize-handle"
+                onPointerDown={startSidebarDrag}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft")
+                    updateSidebarWidth(sidebarWidth - 12);
+                  if (e.key === "ArrowRight")
+                    updateSidebarWidth(sidebarWidth + 12);
+                }}
+              />
+            </>
+          )}
 
           <main className="taut-main" aria-label="Main workspace pane">
             {activeNav === "channel" ? (
@@ -958,14 +1245,20 @@ export function TautApp({
                         aria-hidden="true"
                       />
                       <div className="taut-breadcrumb-row">
-                        <h2 className="taut-breadcrumb" aria-label="Channel path">
+                        <h2
+                          className="taut-breadcrumb"
+                          aria-label="Channel path"
+                        >
                           {activeChannel?.is_dm ? (
                             <span>{activeChannel.name}</span>
                           ) : (
                             breadcrumbChain.map((seg, i) => (
                               <React.Fragment key={seg.id}>
                                 {i > 0 && (
-                                  <span className="taut-breadcrumb-sep" aria-hidden="true">
+                                  <span
+                                    className="taut-breadcrumb-sep"
+                                    aria-hidden="true"
+                                  >
                                     /
                                   </span>
                                 )}
@@ -996,7 +1289,10 @@ export function TautApp({
                                 </>
                               ) : (
                                 <>
-                                  <ShieldCheckIcon size={10} aria-hidden="true" />
+                                  <ShieldCheckIcon
+                                    size={10}
+                                    aria-hidden="true"
+                                  />
                                   Inherited ACL
                                 </>
                               )}
@@ -1009,8 +1305,14 @@ export function TautApp({
                     </div>
 
                     <div className="taut-channel-header-right">
-                      <div className="taut-member-stack" title="Channel members & agents">
-                        <span className="taut-member-avatars" aria-hidden="true">
+                      <div
+                        className="taut-member-stack"
+                        title="Channel members & agents"
+                      >
+                        <span
+                          className="taut-member-avatars"
+                          aria-hidden="true"
+                        >
                           {principals.slice(0, 3).map((p) => (
                             <span
                               key={p.id}
@@ -1025,7 +1327,7 @@ export function TautApp({
                       <button
                         type="button"
                         className="taut-icon-btn"
-                        title="Start Huddle (Cmd/Ctrl+Shift+H)"
+                        title={`Start Huddle (${displayShortcut(shortcutMap.toggle_huddles)})`}
                         aria-label="Start huddle"
                         onClick={() => handleSlashCommand("/huddle")}
                       >
@@ -1034,9 +1336,10 @@ export function TautApp({
                       <button
                         type="button"
                         className="taut-icon-btn"
-                        title="Search messages (Cmd/Ctrl+G)"
+                        title={`Search in channel (${displayShortcut(shortcutMap.search_channel)})`}
                         aria-label="Open local search"
                         onClick={() => {
+                          setSearchScopeChannelId(activeChannelId);
                           setSearchInitialQuery("");
                           setSearchOpen(true);
                         }}
@@ -1059,7 +1362,7 @@ export function TautApp({
                       <button
                         type="button"
                         className="taut-icon-btn"
-                        title="Keyboard shortcuts (Cmd/Ctrl+/)"
+                        title={`Keyboard shortcuts (${displayShortcut(shortcutMap.show_shortcuts)})`}
                         aria-label="Keyboard shortcuts"
                         onClick={() => setShortcutsOpen(true)}
                       >
@@ -1088,6 +1391,7 @@ export function TautApp({
                       type="button"
                       className="taut-channel-tab"
                       onClick={() => {
+                        setSearchScopeChannelId(activeChannelId);
                         setSearchInitialQuery("");
                         setSearchOpen(true);
                       }}
@@ -1098,137 +1402,151 @@ export function TautApp({
                   </div>
                 </div>
 
-            <MessageFeed
-              messages={messages}
-              channelName={
-                activeChannel
-                  ? activeChannel.is_dm
-                    ? activeChannel.name
-                    : `# ${activeChannel.name}`
-                  : undefined
-              }
-              channelTopic={activeChannel?.topic}
-              principalsById={principalsById}
-              currentPrincipalId={currentPrincipalId}
-              editingMessageId={editingMessageId}
-              onStartEdit={(id) => setEditingMessageId(id)}
-              onCancelEdit={() => setEditingMessageId(null)}
-              onSaveEdit={handleSaveEdit}
-              onDelete={handleDeleteMessage}
-              onToggleReaction={handleToggleReaction}
-              onOpenThread={(msg) => {
-                setActiveThreadRootId(msg.id);
-                setDrawerMode("thread");
-              }}
-              onDecideApproval={handleDecideApproval}
-              onOpenCanvas={(_, title) => toast(`Opened canvas "${title}"`)}
-              onJoinHuddle={(id) => toast(`Joined huddle ${id}`)}
-            />
+                <MessageFeed
+                  feedRef={feedRef}
+                  messages={messages}
+                  channelName={
+                    activeChannel
+                      ? activeChannel.is_dm
+                        ? activeChannel.name
+                        : `# ${activeChannel.name}`
+                      : undefined
+                  }
+                  channelTopic={activeChannel?.topic}
+                  principalsById={principalsById}
+                  currentPrincipalId={currentPrincipalId}
+                  editingMessageId={editingMessageId}
+                  onFocusComposer={() => composerInputRef.current?.focus()}
+                  onStartEdit={(id) => setEditingMessageId(id)}
+                  onCancelEdit={() => {
+                    setEditingMessageId(null);
+                    composerInputRef.current?.focus();
+                  }}
+                  onSaveEdit={handleSaveEdit}
+                  onDelete={handleDeleteMessage}
+                  onToggleReaction={handleToggleReaction}
+                  onOpenThread={(msg) => {
+                    setActiveThreadRootId(msg.id);
+                    setDrawerMode("thread");
+                  }}
+                  onDecideApproval={handleDecideApproval}
+                  onOpenCanvas={(_, title) => toast(`Opened canvas "${title}"`)}
+                  onJoinHuddle={(id) => toast(`Joined huddle ${id}`)}
+                />
 
-            <Composer
-              ariaLabel={
-                activeChannel
-                  ? `Message ${activeChannel.is_dm ? activeChannel.name : `#${activeChannel.name}`}`
-                  : "Message composer"
-              }
-              placeholder={
-                activeChannel
-                  ? `Message ${activeChannel.is_dm ? activeChannel.name : `#${activeChannel.name}`} — type @codex or /commands`
-                  : "Select a channel to write a message..."
-              }
-              principals={principals}
-              onSend={handleSendMessage}
-              onTriggerAgent={(agent, prompt) =>
-                handleTriggerAgent(agent, prompt, null)
-              }
-              onUploadFile={handleUploadFile}
-              onEditLastMessage={handleEditLastMessage}
-              onSlashCommand={handleSlashCommand}
-            />
-          </>
-        ) : (
-          <WorkspaceViews
-            activeNav={activeNav}
-            activeChannel={activeChannel}
-            dmChannels={dmChannels}
-            messages={messages}
-            principals={principals}
-            principalsById={principalsById}
-            agentConfigs={snapshot?.agent_configs ?? []}
-            transportKind={transport.kind}
-            onBackToChannel={() => setActiveNav("channel")}
-            onSelectChannel={handleSelectChannel}
-            onOpenThread={(rootId) => {
-              setActiveNav("channel");
-              setActiveThreadRootId(rootId);
-              setDrawerMode("thread");
-            }}
-            onTriggerAgent={(agent, prompt) =>
-              handleTriggerAgent(agent, prompt, null)
-            }
-            onDecideApproval={handleDecideApproval}
-            onStartHuddle={() => {
-              setActiveNav("channel");
-              handleSlashCommand("/huddle");
-            }}
-          />
-        )}
-      </main>
+                <Composer
+                  inputRef={composerInputRef}
+                  ariaLabel={
+                    activeChannel
+                      ? `Message ${activeChannel.is_dm ? activeChannel.name : `#${activeChannel.name}`}`
+                      : "Message composer"
+                  }
+                  placeholder={
+                    activeChannel
+                      ? `Message ${activeChannel.is_dm ? activeChannel.name : `#${activeChannel.name}`} — type @codex or /commands`
+                      : "Select a channel to write a message..."
+                  }
+                  principals={principals}
+                  onSend={handleSendMessage}
+                  onTriggerAgent={composerMentionTrigger}
+                  onUploadFile={handleUploadFile}
+                  onEditLastMessage={handleEditLastMessage}
+                  onSlashCommand={handleSlashCommand}
+                />
+              </>
+            ) : (
+              <WorkspaceViews
+                activeNav={activeNav}
+                activeChannel={activeChannel}
+                dmChannels={dmChannels}
+                messages={messages}
+                principals={principals}
+                principalsById={principalsById}
+                agentConfigs={snapshot?.agent_configs ?? []}
+                transportKind={transport.kind}
+                onBackToChannel={() => setActiveNav("channel")}
+                onSelectChannel={handleSelectChannel}
+                onOpenThread={(rootId) => {
+                  setActiveNav("channel");
+                  setActiveThreadRootId(rootId);
+                  setDrawerMode("thread");
+                }}
+                onTriggerAgent={(agent, prompt) =>
+                  handleTriggerAgent(agent, prompt, null)
+                }
+                onDecideApproval={handleDecideApproval}
+                onStartHuddle={() => {
+                  setActiveNav("channel");
+                  handleSlashCommand("/huddle");
+                }}
+              />
+            )}
+          </main>
 
-      {drawerMode && (
-        <>
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize right drawer"
-            aria-valuemin={300}
-            aria-valuemax={560}
-            aria-valuenow={drawerWidth}
-            tabIndex={0}
-            className="taut-resize-handle"
-            onPointerDown={startDrawerDrag}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowLeft") updateThreadWidth(drawerWidth + 12);
-              if (e.key === "ArrowRight") updateThreadWidth(drawerWidth - 12);
-            }}
-          />
-          <RightDrawer
-            mode={drawerMode}
-            width={drawerWidth}
-            channel={activeChannel}
-            threadRoot={threadRoot}
-            threadReplies={threadReplies}
-            principals={principals}
-            principalsById={principalsById}
-            currentPrincipalId={currentPrincipalId}
-            editingMessageId={editingMessageId}
-            profile={profile}
-            resolvedTokens={resolvedTokens}
-            uiAgent={uiAgent}
-            onClose={() => setDrawerMode(null)}
-            onStartEdit={(id) => setEditingMessageId(id)}
-            onCancelEdit={() => setEditingMessageId(null)}
-            onSaveEdit={handleSaveEdit}
-            onDeleteMessage={handleDeleteMessage}
-            onToggleReaction={handleToggleReaction}
-            onDecideApproval={handleDecideApproval}
-            onSendThreadReply={handleSendThreadReply}
-            onTriggerAgentInThread={(agent, prompt) =>
-              handleTriggerAgent(agent, prompt, activeThreadRootId)
-            }
-            onUploadFile={handleUploadFile}
-            onApplyPreset={applyPreset}
-            onUpdateToken={updateToken}
-            onUpdateCustomCss={(css) =>
-              setProfile((prev) => (prev ? { ...prev, custom_css: css } : prev))
-            }
-            onUpdateSidebarWidth={updateSidebarWidth}
-            onUpdateThreadWidth={updateThreadWidth}
-            onSaveProfile={handleSaveProfile}
-            onResetProfile={handleResetProfile}
-          />
-        </>
-      )}
+          {drawerMode && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize right drawer"
+                aria-valuemin={300}
+                aria-valuemax={560}
+                aria-valuenow={drawerWidth}
+                tabIndex={0}
+                className="taut-resize-handle"
+                onPointerDown={startDrawerDrag}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft")
+                    updateThreadWidth(drawerWidth + 12);
+                  if (e.key === "ArrowRight")
+                    updateThreadWidth(drawerWidth - 12);
+                }}
+              />
+              <RightDrawer
+                mode={drawerMode}
+                width={drawerWidth}
+                channel={activeChannel}
+                threadRoot={threadRoot}
+                threadReplies={threadReplies}
+                principals={principals}
+                principalsById={principalsById}
+                currentPrincipalId={currentPrincipalId}
+                editingMessageId={editingMessageId}
+                profile={profile}
+                resolvedTokens={resolvedTokens}
+                uiAgent={uiAgent}
+                onClose={() => {
+                  setDrawerMode(null);
+                  composerInputRef.current?.focus();
+                }}
+                onStartEdit={(id) => setEditingMessageId(id)}
+                onCancelEdit={() => setEditingMessageId(null)}
+                onSaveEdit={handleSaveEdit}
+                onDeleteMessage={handleDeleteMessage}
+                onToggleReaction={handleToggleReaction}
+                onDecideApproval={handleDecideApproval}
+                onSendThreadReply={handleSendThreadReply}
+                onTriggerAgentInThread={
+                  transport.kind === "tauri"
+                    ? async () => {}
+                    : (agent, prompt) =>
+                        handleTriggerAgent(agent, prompt, activeThreadRootId)
+                }
+                onUploadFile={handleUploadFile}
+                onApplyPreset={applyPreset}
+                onUpdateToken={updateToken}
+                onUpdateCustomCss={(css) =>
+                  setProfile((prev) =>
+                    prev ? { ...prev, custom_css: css } : prev,
+                  )
+                }
+                onUpdateSidebarWidth={updateSidebarWidth}
+                onUpdateThreadWidth={updateThreadWidth}
+                onSaveProfile={handleSaveProfile}
+                onResetProfile={handleResetProfile}
+              />
+            </>
+          )}
         </div>
       </div>
 
@@ -1237,9 +1555,13 @@ export function TautApp({
         open={quickSwitcherOpen}
         onOpenChange={setQuickSwitcherOpen}
         channels={channels}
+        shortcutMap={shortcutMap}
         onSelectChannel={handleSelectChannel}
         onRunAction={(action) => {
-          if (action === "search") setSearchOpen(true);
+          if (action === "search") {
+            setSearchScopeChannelId(null);
+            setSearchOpen(true);
+          }
           if (action === "create-channel") {
             setCreateChannelParentId(null);
             setCreateChannelOpen(true);
@@ -1254,6 +1576,8 @@ export function TautApp({
         open={searchOpen}
         onOpenChange={setSearchOpen}
         initialQuery={searchInitialQuery}
+        scopedChannel={scopedSearchChannel}
+        onClearScope={() => setSearchScopeChannelId(null)}
         onSearch={handleSearch}
         onJumpToHit={(hit) => {
           handleSelectChannel(hit.message.channel_id);
@@ -1278,6 +1602,13 @@ export function TautApp({
         />
       )}
 
+      <MoveChannelDialog
+        channel={movingChannel}
+        channels={channels}
+        onClose={() => setMovingChannel(null)}
+        onMoveChannel={handleMoveChannel}
+      />
+
       <DeleteChannelDialog
         channel={deletingChannel}
         channels={channels}
@@ -1285,7 +1616,13 @@ export function TautApp({
         onConfirmDelete={handleDeleteChannel}
       />
 
-      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        shortcutMap={shortcutMap}
+        onRemapShortcut={handleRemapShortcut}
+        onResetShortcuts={handleResetShortcuts}
+      />
     </div>
   );
 }

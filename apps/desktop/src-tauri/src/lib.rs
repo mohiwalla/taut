@@ -27,8 +27,7 @@ pub fn run() {
                 .app_local_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("./.taut-data"));
 
-            let state = AppState::initialize(Some(data_dir))
-                .map_err(|err| std::io::Error::other(err))?;
+            let state = AppState::initialize(Some(data_dir)).map_err(std::io::Error::other)?;
 
             app.manage(state.clone());
 

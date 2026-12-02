@@ -217,7 +217,7 @@ describe("TautApp — Slack-familiar 3-pane shell & @ui-sdk a11y", () => {
       name: "Jump to channel or command",
     });
     await user.type(cmdInput, "general");
-    await user.click(within(quickDialog).getByText("#general"));
+    await user.click(within(quickDialog).getByText("general"));
 
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Channel path" })).toHaveTextContent(
@@ -401,5 +401,54 @@ describe("TautApp — Slack-familiar 3-pane shell & @ui-sdk a11y", () => {
     expect(
       await screen.findByText(/Completed local run for:/i),
     ).toBeInTheDocument();
+  });
+
+  it("opens searchable Emoji Picker popover instead of hardcoding a single reaction", async () => {
+    const { user } = await renderApp();
+
+    const row = screen
+      .getByText(/Local FTS5 search over 10,000 messages/i)
+      .closest("article")!;
+    await user.click(within(row).getByRole("button", { name: "Add reaction" }));
+
+    const emojiSearch = await screen.findByRole("textbox", {
+      name: "Search emojis",
+    });
+    await user.type(emojiSearch, "party");
+    await user.click(await screen.findByRole("gridcell", { name: "tada" }));
+
+    const reactionsGroup = within(row).getByRole("group", {
+      name: "Reactions",
+    });
+    expect(
+      within(reactionsGroup).getByRole("button", { name: /🎉/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("supports keyboard selection in composer @mention popup, workspace popover switching, and shortcut remapping", async () => {
+    const { user } = await renderApp();
+
+    // Typing @cod and pressing Enter picks @codex instead of sending raw text
+    const composer = screen.getByRole("textbox", {
+      name: /Message #engineering/i,
+    });
+    await user.type(composer, "@cod{Enter}");
+    expect(composer).toHaveValue("@codex ");
+
+    // Workspace Switcher popover replaces stacked rail buttons
+    await user.click(
+      screen.getByRole("button", { name: /Switch workspace \(Taut Engineering\)/i }),
+    );
+    await user.click(await screen.findByText("Open Agent Lab"));
+    expect(await screen.findByText(/Switched to/i)).toBeInTheDocument();
+
+    // Shortcuts modal supports remapping
+    await user.click(screen.getByRole("button", { name: "Keyboard shortcuts" }));
+    const dialog = await screen.findByRole("dialog");
+    const remapBtn = within(dialog).getByRole("button", {
+      name: /Remap Quick Switcher/i,
+    });
+    await user.click(remapBtn);
+    expect(remapBtn).toHaveTextContent("Press keys…");
   });
 });
